@@ -1,8 +1,11 @@
-# Sécurisation Debian 12 (Bookworm)
+# Sécurisation Debian 12 (Bookworm) / 13 (Trixie)
 
-Script et configurations pour renforcer la sécurité d'un serveur Debian 12, couvrant : durcissement SSH, firewall iptables/ufw, fail2ban, PSAD, Lynis, rkhunter, Apache + PHP 8.2.
+Script et configurations pour renforcer la sécurité d'un serveur Debian 12 ou 13, couvrant : durcissement SSH, firewall iptables/ufw, fail2ban, PSAD, Lynis, rkhunter, Apache + PHP.
 
-> Testé sur Debian 12 Bookworm.
+> **Niveau de test, en toute franchise :** la syntaxe est vérifiée (`bash -n`, `sshd -t`, `apache2 -t`,
+> `fail2ban-client -t`, `fail2ban-regex` sur des lignes de log d'exemple), mais le script **n'a pas été exécuté de bout en bout**
+> sur Debian 12 ni sur Debian 13. Ne le lancez pas en production sans accès console de secours (KVM, console du fournisseur).
+> Voir « Limites connues et versions » plus bas.
 
 ---
 
@@ -12,10 +15,10 @@ Script et configurations pour renforcer la sécurité d'un serveur Debian 12, co
 - **UFW / iptables** — firewall applicatif + règles de protection contre les scans et flood
 - **fail2ban** — bannissement automatique des IPs malveillantes (SSH, Apache, phpMyAdmin, MySQL…)
 - **PSAD** — détection de scans de ports via les logs iptables
-- **Lynis** — audit de sécurité du système
+- **Lynis** — audit de sécurité du système (paquet Debian, rapport local dans `/var/log/lynis/`)
 - **rkhunter** — détection de rootkits
 - **AIDE** — vérification d'intégrité des fichiers
-- **Apache 2 + PHP 8.2** — durcissement (mod_evasive, mod_security2, expose_php, allow_url_fopen)
+- **Apache 2 + PHP** — durcissement (mod_evasive, mod_security2, expose_php, allow_url_fopen) ; `.htaccess` d'exemple fourni (voir plus bas)
 - **MySQL** — installation sécurisée
 - **Postfix** — MTA local (loopback only)
 - **PAM / pwquality** — politique de mots de passe robuste
@@ -41,27 +44,27 @@ sudo bash security.sh
 
 ## Ce que fait le script
 
-- Configure les dépôts officiels Debian 12 (Bookworm)
+- Vérifie que la version est Debian 12 (bookworm) ou 13 (trixie) et refuse de continuer sinon (les dépôts APT ne sont pas modifiés)
 - Sécurise `sudo` (permissions sur `/etc/sudoers.d/`)
-- Remplace les DNS par Google DNS
-- Durcit la configuration SSH (port personnalisé, algorithmes modernes, sans directives obsolètes)
+- Remplace les DNS par Google DNS (`/etc/resolv.conf`, sauvegardé avant)
+- Durcit la configuration SSH via un drop-in `/etc/ssh/sshd_config.d/00-hardening.conf` (port 666, connexion par clé uniquement, chiffrements modernes), après `sshd -t` et vérification qu'une clé publique existe
 - Filtre les DH params faibles dans `/etc/ssh/moduli` (>= 3071 bits)
 - Configure NTPsec pour la synchronisation horaire
 - Protège `/proc` via `hidepid=2,gid=proc` dans `/etc/fstab`
 - Impose une politique de mots de passe robuste via `libpam-pwquality`
-- Installe Apache 2, PHP 8.2, MySQL, phpMyAdmin, certbot et composer
+- Installe Apache 2, PHP (méta-paquets de la version Debian), MySQL/MariaDB, phpMyAdmin, certbot et composer
 - Renomme l'alias phpMyAdmin pour éviter les scans automatiques
 - Active mod_evasive (anti-DDoS) et mod_security2 (WAF) pour Apache
 - Masque la version PHP (`expose_php = Off`, `allow_url_fopen = Off`)
-- Configure UFW et iptables (règles anti-scan, SYN-proxy, rate limiting)
+- Configure UFW (entrant refusé par défaut, sortant autorisé) et iptables (règles anti-scan, rate limiting SYN)
 - Installe et configure PSAD (détection de scans de ports, blocage automatique)
-- Installe et configure fail2ban avec des jails pour SSH, Apache, phpMyAdmin, MySQL, Postfix…
-- Clone et exécute Lynis pour un audit de sécurité complet
+- Installe et configure fail2ban avec des jails pour SSH, Apache, phpMyAdmin, Postfix… (jail `mysqld-auth` désactivé par défaut)
+- Installe Lynis (paquet Debian) et écrit son rapport dans `/var/log/lynis/` (rien n'est publié sur le web)
 - Configure Postfix en mode loopback-only
 - Ajuste l'umask à 027 dans `/etc/login.defs`
 - Purge les paquets orphelins
 - Installe debsums pour vérifier l'intégrité des paquets
-- Ajoute des bandeaux légaux dans `/etc/issue` et `/etc/issue.net`
+- Remplace `/etc/issue` et `/etc/issue.net` par un bandeau d'avertissement neutre (« accès réservé aux utilisateurs autorisés ») ; adaptez-le à votre cadre juridique
 - Active la comptabilité des processus (`acct`) et les statistiques système (`sysstat`)
 - Installe et initialise AIDE pour la vérification d'intégrité des fichiers
 - Installe rkhunter pour la détection de rootkits
@@ -79,12 +82,56 @@ Avant de lancer le script, remplacez le placeholder `YOUR_EMAIL` par votre adres
 sed -i 's/YOUR_EMAIL/votre@email.com/g' security.sh jail.local
 ```
 
+Pour ne jamais bannir votre propre IP, passez-la à fail2ban (`ignoreip`) :
+
+```bash
+sudo ADMIN_IP="203.0.113.5 198.51.100.0/24" bash security.sh
+```
+
+Sans `ADMIN_IP`, le script utilise l'IP de la session SSH en cours si la variable `SSH_CLIENT` est transmise (souvent perdue avec `sudo`, d'où `ADMIN_IP`).
+
+### `.htaccess` (optionnel)
+
+Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.4 (il n'est pas appliqué par `security.sh`) : pas de listing de répertoire, blocage de `.htaccess`/`.htpasswd`, cache navigateur, compression, en-têtes de sécurité (`X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`). Il demande `AllowOverride All` et les modules `headers`, `expires`, `deflate`, `rewrite`.
+
 ---
 
 ## Avant de lancer le script
 
-> **Attention :** Le port SSH passe à 666. Vérifiez que votre firewall
-> autorise ce port avant de couper votre session en cours.
+> **Attention :**
+> - Le port SSH passe à 666 : vérifiez que le firewall de votre hébergeur autorise ce port avant de fermer votre session en cours.
+> - La connexion SSH par mot de passe est **désactivée** (clé uniquement). Le script s'arrête avant de toucher à sshd s'il ne trouve aucune clé publique dans `authorized_keys` de root ou de `$SUDO_USER` ; testez quand même une connexion par clé dans un second terminal.
+> - Gardez un accès console de secours pendant toute l'exécution.
+
+## Ce que le script modifie / écrase
+
+| Élément | Effet |
+|---|---|
+| `/etc/ssh/sshd_config.d/00-hardening.conf` | créé (ancienne version sauvegardée en `.bak.*`) ; `/etc/ssh/sshd_config` n'est plus modifié. Rechargement par `systemctl reload ssh`. |
+| `/etc/ssh/moduli` | filtré (>= 3071 bits), sauvegarde horodatée |
+| `/etc/resolv.conf` | **écrasé** : DNS Google (8.8.8.8 / 8.8.4.4), sauvegarde horodatée |
+| `/etc/fstab` | ligne `proc ... hidepid=2,gid=proc` **ajoutée** (groupe `proc` créé s'il manque) ; effet au prochain montage/redémarrage. Relancer le script ajoute la ligne une deuxième fois. |
+| `/etc/issue`, `/etc/issue.net` | **écrasés** (sans sauvegarde) par le bandeau neutre ; `/etc/issue` est aussi affiché par SSH (`Banner`) |
+| `/etc/apt/sources.list` | **plus touché** (les anciennes versions du script l'écrasaient avec bookworm) |
+| `/etc/ntpsec/ntp.conf`, `/etc/pam.d/common-password`, `/etc/psad/psad.conf` | modifiés, sauvegardes horodatées |
+| `/etc/login.defs` | `UMASK 027` (sans sauvegarde) |
+| `/etc/apache2/mods-enabled/evasive.conf` | **écrasé** ; `/etc/phpmyadmin/apache.conf` : alias `/bdd` ; `php.ini` : `expose_php`, `allow_url_fopen` |
+| `/etc/postfix/main.cf` | `inet_interfaces`, `smtpd_banner` ; le script **envoie un mail de test** à `YOUR_EMAIL` |
+| `/etc/fail2ban/` | `jail.local`, filtres `phpmyadmin`/`scan-mysql`, action `scan` et `banaction.sh`/`unbanaction.sh` copiés |
+| iptables / UFW | règles ajoutées (non persistantes pour iptables) ; UFW activé avec `--force` |
+
+Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --full-generate-key`, `mysql_secure_installation`, l'installation de phpMyAdmin (dbconfig) et plusieurs `apt-get install` sans `-y` qui demandent confirmation.
+
+## Limites connues et versions
+
+- **Versions :** écrit pour Debian 12 (bookworm) et 13 (trixie) ; toute autre version est refusée. Les paquets PHP sont les méta-paquets de la distribution (`php`, `php-mysql`…), pas une version codée en dur. Ni l'une ni l'autre n'a été exécutée en entier.
+- **Vérifié (syntaxe / simulation, sur une machine Debian 12) :** `bash -n`, `sshd -t` sur la configuration combinée (OpenSSH 9.2), `apache2 -t` sur le `.htaccess` (Apache 2.4), `fail2ban-client -t` et `fail2ban-regex` sur des lignes d'exemple (fail2ban 1.0.2).
+- **Non vérifié :** les règles `iptables` (table `raw` pour les règles `PREROUTING`, hashlimit, `iptables -C` dans `banaction.sh`), `ufw`, PSAD, les installations `apt`, Postfix, AIDE, rkhunter, et tout le comportement sous Debian 13. Jamais exécuté non plus : le chemin `fail2ban-client reload` complet, la chaîne `f2b-scan` (seule la résolution de `<iptables>` a été contrôlée via `fail2ban-client -d`) et `sshd -t` n'était pas disponible dans la dernière passe de correction (seul le test de configuration fail2ban et `bash -n` l'ont été).
+- **Pare-feu :** la cible SYNPROXY a été retirée (inutile depuis Linux 4.4, et avec `--notrack` elle bloquait les nouvelles connexions SSH/HTTP/HTTPS) ; `ufw default deny outgoing` n'est plus activé (il coupait tout le sortant) ; la ligne est commentée dans le script. Les règles iptables ne survivent pas à un redémarrage (pas d'`iptables-persistent`). L'action fail2ban `scan` ne gère que l'IPv4.
+- **SSH :** si `ssh.socket` est actif (activation par socket), un changement de port demande de redémarrer le socket (`systemctl is-active ssh.socket` pour vérifier).
+- **fail2ban :** le jail `phpmyadmin` lit `/var/log/auth.log` (échecs de connexion journalisés par phpMyAdmin via syslog) ; le script installe `rsyslog` car Debian 13 n'en a plus par défaut (PSAD et le jail `scan` lisent `/var/log/syslog`). Le jail `mysqld-auth` est désactivé : fail2ban refuse de démarrer si le fichier de log n'existe pas.
+- **Non idempotent :** relancer le script duplique certaines lignes (fstab, `ntp.conf`, règles iptables).
+- **Autres :** `hidepid=2` masque les processus des autres utilisateurs ; certains outils de supervision peuvent en souffrir.
 
 ## Avertissement
 

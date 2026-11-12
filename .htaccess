@@ -15,20 +15,17 @@ SetEnv TZ Europe/Paris
 # Encodage par défaut des fichiers textes et HTML
 AddDefaultCharset UTF-8
 
-<files conf.inc.php>
-    order allow,deny
-    deny from all
-</files>
+<Files conf.inc.php>
+    Require all denied
+</Files>
 
 # Protéger les fichiers .htaccess et .htpasswds
 <Files ~ "^.*\.([Hh][Tt][AaPp])">
-order allow,deny
-deny from all
-satisfy all
+    Require all denied
 </Files>
 
-# Forcer le téléchargement pour ces types de fichiers
-AddType application/octet-stream .doc .docx .xls .xlsx .csv .mp3 .mp4
+# Forcer le téléchargement pour ces types de fichiers (.mp3/.mp4 retirés : ils doivent rester lisibles dans le navigateur)
+AddType application/octet-stream .doc .docx .xls .xlsx .csv
 
 # Mise en cache des fichiers dans le navigateur
 <IfModule mod_expires.c>
@@ -70,10 +67,10 @@ AddType application/octet-stream .doc .docx .xls .xlsx .csv .mp3 .mp4
 </IfModule>
 
 # En-têtes
-Header unset ETag
 FileETag None
 
 <ifModule mod_headers.c>
+    Header unset ETag
     <filesMatch "\.(ico|jpe?g|png|gif|swf)$">
     Header set Cache-Control "public"
     </filesMatch>
@@ -116,12 +113,11 @@ RewriteCond %{QUERY_STRING} [a-zA-Z0-9_]=(\.\.//?)+ [OR]
 RewriteCond %{QUERY_STRING} [a-zA-Z0-9_]=/([a-z0-9_.]//?)+ [NC]
 RewriteRule .* - [F]
 
-# Protections diverses (XSS, clickjacking et MIME-Type sniffing)
+# Protections diverses (clickjacking et MIME-Type sniffing ; X-XSS-Protection est obsolète et retiré)
 <ifModule mod_headers.c>
-Header set X-XSS-Protection “1; mode=block”
 Header always append X-Frame-Options SAMEORIGIN
-Header set X-Content-Type-Options “nosniff”
-Header set Referrer-Policy “strict-origin-when-cross-origin”
-Header set Permissions-Policy “camera=(), microphone=(), geolocation=()”
-Header set X-Permitted-Cross-Domain-Policies “none”
+Header set X-Content-Type-Options "nosniff"
+Header set Referrer-Policy "strict-origin-when-cross-origin"
+Header set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+Header set X-Permitted-Cross-Domain-Policies "none"
 </ifModule>

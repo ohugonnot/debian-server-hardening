@@ -2,7 +2,8 @@
 before = paths-debian.conf
 
 [DEFAULT]
-ignoreip = 127.0.0.1/8
+# Add your admin IP(s), space separated, or they can get banned (security.sh appends ADMIN_IP / the current SSH client IP)
+ignoreip = 127.0.0.1/8 ::1
 destemail = YOUR_EMAIL
 sender = root@localhost
 
@@ -11,11 +12,11 @@ enabled = true
 port = http,https
 filter = phpmyadmin
 action = iptables-multiport[name=phpmyadmin, port="http,https", protocol=tcp]
-logpath = /var/log/apache2/access.log
-          /var/log/apache2/other_vhosts_access.log
+logpath = %(syslog_authpriv)s
+backend = %(syslog_backend)s
 bantime = 1w
 findtime = 1h
-maxretry = 2
+maxretry = 5
 
 [scan]
 enabled = true
@@ -73,7 +74,7 @@ enabled = true
 port     = http,https
 logpath  = %(apache_access_log)s
 maxretry = 1
-ignorecommand = %(ignorecommands_dir)s/apache-fakegooglebot <ip>
+ignorecommand = /etc/fail2ban/filter.d/ignorecommands/apache-fakegooglebot <ip>
 
 [apache-modsecurity]
 enabled = true
@@ -88,17 +89,20 @@ logpath = %(apache_error_log)s
 maxretry = 1
 
 [nginx-http-auth]
-enabled = false  # activer si nginx est utilisé à la place d'Apache
+# activer si nginx est utilisé à la place d'Apache
+enabled = false
 port    = http,https
 logpath = %(nginx_error_log)s
 
 [nginx-limit-req]
-enabled = false  # activer si nginx est utilisé à la place d'Apache
+# activer si nginx est utilisé à la place d'Apache
+enabled = false
 port    = http,https
 logpath = %(nginx_error_log)s
 
 [nginx-botsearch]
-enabled = false  # activer si nginx est utilisé à la place d'Apache
+# activer si nginx est utilisé à la place d'Apache
+enabled = false
 port     = http,https
 logpath  = %(nginx_error_log)s
 maxretry = 2
@@ -145,7 +149,8 @@ logpath  = %(postfix_log)s
 backend  = %(postfix_backend)s
 
 [mysqld-auth]
-enabled = true
+# fail2ban refuses to start if the log file is missing: enable once MariaDB writes to this file (log_error)
+enabled = false
 port     = 3306
 logpath  = %(mysql_log)s
 backend  = %(mysql_backend)s
@@ -154,5 +159,6 @@ backend  = %(mysql_backend)s
 enabled = true
 logpath  = /var/log/fail2ban.log
 banaction = %(banaction_allports)s
-bantime  = 604800  ; 1 week
-findtime = 86400   ; 1 day
+# 1 week / 1 day
+bantime  = 604800
+findtime = 86400

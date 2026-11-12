@@ -8,7 +8,7 @@ HostKey /etc/ssh/ssh_host_ed25519_key
 HostKey /etc/ssh/ssh_host_rsa_key
 HostKey /etc/ssh/ssh_host_ecdsa_key
 
-KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256
+# KexAlgorithms: no override, keep the OpenSSH defaults (they include post-quantum key exchange on recent versions).
 
 Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
 
@@ -23,9 +23,6 @@ LogLevel VERBOSE
 
 # don't let users set environment variables
 PermitUserEnvironment no
-
-# Log sftp level file access (read/write/etc.) that would not be easily logged otherwise.
-Subsystem sftp  internal-sftp -f AUTHPRIV -l INFO
 
 # disable X11 forwarding as X11 is very insecure
 # you really shouldn't be running X on a server anyway
@@ -57,7 +54,12 @@ MaxAuthTries 3
 MaxSessions 2
 Banner /etc/issue
 
+# Key-only login: security.sh refuses to install this file without an authorized key.
 PasswordAuthentication no
 PubkeyAuthentication yes
 PermitRootLogin prohibit-password
 LoginGraceTime 60
+
+# Installed as /etc/ssh/sshd_config.d/00-hardening.conf (first match wins, so it takes precedence over sshd_config).
+# The Subsystem line is not set here: Debian's sshd_config already defines it and a second one is an error.
+Port 666

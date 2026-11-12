@@ -5,23 +5,19 @@ export DEBIAN_FRONTEND=noninteractive
 
 [[ "$(id -u)" -ne 0 ]] && { echo "ERROR: run as root" >&2; exit 1; }
 
+# The script copies its sibling files (sshd_config, jail.local...) by relative path
+cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
+
 PRIMARY_IF=$(ip route show default | awk '/default/ { print $5; exit }')
 
-configure_apt_sources() {
-    ### Avoir les bons repos Bookworm
-    cat << EOT > /etc/apt/sources.list
-deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
-deb-src http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
-
-deb http://deb.debian.org/debian-security/ bookworm-security main contrib non-free
-deb-src http://deb.debian.org/debian-security/ bookworm-security main contrib non-free
-
-deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
-deb-src http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
-
-# Decommenter pour la dernière version de PHP et signé
-# deb https://packages.sury.org/php/ bookworm main
-EOT
+check_debian_version() {
+    ### Refuse to run on an untested release; /etc/apt/sources.list is left untouched
+    local codename
+    codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-unknown}")
+    case "$codename" in
+        bookworm|trixie) echo "Debian $codename detected" ;;
+        *) echo "ERROR: unsupported release '$codename' (expected bookworm or trixie)" >&2; exit 1 ;;
+    esac
 }
 
 harden_sudo() {
@@ -32,6 +28,7 @@ harden_sudo() {
     apt-get install -y apt-show-versions
 
     ### Replace DNS by GOOGLE dns
+    cp --preserve /etc/resolv.conf "/etc/resolv.conf.$(date +"%Y%m%d%H%M%S")"
     cat <<EOT > /etc/resolv.conf
 nameserver 8.8.8.8
 nameserver 8.8.4.4
@@ -44,22 +41,46 @@ generate_gpg_key() {
     gpg --full-generate-key
 }
 
+has_ssh_key() {
+    local home
+    home=$(getent passwd "$1" | cut -d: -f6)
+    [[ -n "$home" && -r "$home/.ssh/authorized_keys" ]] || return 1
+    ### Ignore commentaires et lignes à options command= (ex. cloud-init « login as user X » : clé inutilisable pour une session)
+    grep -v -E '^[[:space:]]*#|command=' "$home/.ssh/authorized_keys" | grep -qE '(ssh-(rsa|ed25519|dss)|ecdsa-sha2-)'
+}
+
 harden_ssh() {
-    ### Modifier la config du serveur SSHD
-    cp --preserve /etc/ssh/sshd_config /etc/ssh/sshd_config.$(date +"%Y%m%d%H%M%S")
-    cat sshd_config | cat - /etc/ssh/sshd_config > temp && mv temp /etc/ssh/sshd_config
-    sed -i 's/#\?Port .*/Port 666/g' /etc/ssh/sshd_config
-    sed -i 's/#\?PermitRootLogin .*/PermitRootLogin prohibit-password/g' /etc/ssh/sshd_config
-    sed -i 's/#\?ClientAliveCountMax .*/ClientAliveCountMax 2/g' /etc/ssh/sshd_config
-    ## Consider hardening of SSH configuration [SSH-7408]
-    sed -i "s/#\?LogLevel .*/LogLevel VERBOSE/g" /etc/ssh/sshd_config
-    sed -i "s/#\?TCPKeepAlive .*/TCPKeepAlive no/g" /etc/ssh/sshd_config
-    sed -i "s/#\?X11Forwarding .*/X11Forwarding no/g" /etc/ssh/sshd_config
-    service ssh restart
-    service sshd restart
+    ### sshd_config.d/00-hardening.conf passe avant sshd_config (premier match gagne) et ne duplique pas "Subsystem"
+    local dropin=/etc/ssh/sshd_config.d/00-hardening.conf
+    local target_user="${SUDO_USER:-root}"
+
+    ### PasswordAuthentication passe à "no" : sans clé autorisée, plus aucune connexion possible
+    if ! has_ssh_key "$target_user"; then
+        echo "ERROR: no usable public key found in authorized_keys of '$target_user' (SUDO_USER, or root if none)." >&2
+        echo "       Add one (ssh-copy-id) and test a key login before running this script." >&2
+        exit 1
+    fi
+
+    mkdir -p /etc/ssh/sshd_config.d
+    local backup
+    backup="$dropin.bak.$(date +"%Y%m%d%H%M%S")"
+    if [[ -e "$dropin" ]]; then
+        cp --preserve "$dropin" "$backup"
+    fi
+    cp sshd_config "$dropin"
+    if ! sshd -t; then
+        rm -f "$dropin"
+        if [[ -e "$backup" ]]; then
+            mv "$backup" "$dropin"
+        fi
+        echo "ERROR: sshd -t failed, previous state restored, sshd not reloaded" >&2
+        exit 1
+    fi
+    ### reload (pas restart) : le démon reste vivant même si quelque chose cloche
+    systemctl reload ssh
 
     ### Augmenter la sécurité de l'encryptage SSH
-    cp --preserve /etc/ssh/moduli /etc/ssh/moduli.$(date +"%Y%m%d%H%M%S")
+    cp --preserve /etc/ssh/moduli "/etc/ssh/moduli.$(date +"%Y%m%d%H%M%S")"
     awk '$5 >= 3071' /etc/ssh/moduli | tee /etc/ssh/moduli.tmp
     mv /etc/ssh/moduli.tmp /etc/ssh/moduli
 }
@@ -67,22 +88,23 @@ harden_ssh() {
 configure_ntp() {
     ### Installer NTPsec et lui donner une règle de pool
     apt-get install -y ntpsec
-    cp --preserve /etc/ntpsec/ntp.conf /etc/ntpsec/ntp.conf.$(date +"%Y%m%d%H%M%S")
+    cp --preserve /etc/ntpsec/ntp.conf "/etc/ntpsec/ntp.conf.$(date +"%Y%m%d%H%M%S")"
     sed -i -r -e "s/^((server|pool).*)/# \1         # commented by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")/" /etc/ntpsec/ntp.conf
     echo -e "\npool pool.ntp.org iburst         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")" | tee -a /etc/ntpsec/ntp.conf
     service ntpsec restart
 }
 
 harden_proc() {
-    ### Sécurisé le PROC
-    cp --preserve /etc/fstab /etc/fstab.$(date +"%Y%m%d%H%M%S")
+    ### Sécurisé le PROC (le groupe "proc" doit exister, sinon l'entrée fstab échoue au montage)
+    getent group proc > /dev/null || groupadd --system proc
+    cp --preserve /etc/fstab "/etc/fstab.$(date +"%Y%m%d%H%M%S")"
     echo -e "\nproc     /proc     proc     defaults,hidepid=2,gid=proc     0     0         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")" | tee -a /etc/fstab
 }
 
 configure_password_policy() {
     ### Imposer des mot de passes robustes
     apt-get install -y libpam-pwquality
-    cp --preserve /etc/pam.d/common-password /etc/pam.d/common-password.$(date +"%Y%m%d%H%M%S")
+    cp --preserve /etc/pam.d/common-password "/etc/pam.d/common-password.$(date +"%Y%m%d%H%M%S")"
     sed -i -r -e "s/^(password\s+requisite\s+pam_pwquality.so)(.*)$/# \1\2         # commented by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")\n\1 retry=3 minlen=10 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 maxrepeat=3 gecoschec         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")/" /etc/pam.d/common-password
 }
 
@@ -92,7 +114,7 @@ install_web_stack() {
     apt-get upgrade -y
     apt-get install --no-install-recommends apache2 default-mysql-server sudo
     mysql_secure_installation
-    apt-get install --no-install-recommends php8.2 libapache2-mod-php8.2 php8.2-mysql php8.2-curl php8.2-gd php8.2-intl php8.2-sqlite3 php8.2-gmp php8.2-mbstring php8.2-xml php8.2-zip php8.2-opcache php-apcu
+    apt-get install --no-install-recommends php libapache2-mod-php php-mysql php-curl php-gd php-intl php-sqlite3 php-gmp php-mbstring php-xml php-zip php-apcu
     a2enmod rewrite
     apt-get install phpmyadmin
     apt-get install certbot
@@ -132,56 +154,44 @@ configure_firewall() {
     apt-get install -y ufw iptables
     iptables -A INPUT -m state --state INVALID -j DROP
     # paquet avec SYN et FIN à la fois
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN FIN,SYN -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN FIN,SYN -j DROP
     # paquet avec SYN et RST à la fois
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags SYN,RST SYN,RST -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags SYN,RST SYN,RST -j DROP
     # paquet avec FIN et RST à la fois
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,RST FIN,RST -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,RST FIN,RST -j DROP
     # paquet avec FIN mais sans ACK
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,ACK FIN -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,ACK FIN -j DROP
     # paquet avec URG mais sans ACK
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags ACK,URG URG -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags ACK,URG URG -j DROP
     # paquet avec PSH mais sans ACK
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags PSH,ACK PSH -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags PSH,ACK PSH -j DROP
     # paquet avec tous les flags à 1 <=> XMAS scan dans Nmap
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,PSH,ACK,URG -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,PSH,ACK,URG -j DROP
     # paquet avec tous les flags à 0 <=> Null scan dans Nmap
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG NONE -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG NONE -j DROP
     # paquet avec FIN,PSH, et URG mais sans SYN, RST ou ACK
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,PSH,URG -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,PSH,URG -j DROP
     # paquet avec FIN,SYN,PSH,URG mais sans ACK ou RST
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,PSH,URG -j DROP
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,PSH,URG -j DROP
     # paquet avec FIN,SYN,RST,ACK,URG à 1 mais pas PSH
-    iptables -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,ACK,URG -j DROP
-    # 1. en -t raw, les paquets TCP avec le flag SYN à destination des ports 666,80 ou 443 ne seront pas suivi par le connexion tracker (et donc traités plus rapidement)
-    iptables -A PREROUTING -i "$PRIMARY_IF" -p tcp -m multiport --dports 666,80,443 -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -j CT --notrack
-    # 2. en input-filter, les paquets TCP avec le flag SYN à destination des ports 666,80 ou 443 non suivi (UNTRACKED ou INVALID) et les fais suivre à SYNPROXY.
-    # C'est à ce moment que synproxy répond le SYN-ACK à l'émeteur du SYN et créer une connexion à l'état ESTABLISHED dans conntrack, si et seulement si l'émetteur retourne un ACK valide.
-    # Note : Les paquets avec un tcp-cookie invalides sont dropés, mais pas ceux avec des flags non-standard, il faudra les filtrer par ailleurs.
-    iptables -A INPUT -i "$PRIMARY_IF" -p tcp -m multiport --dports 666,80,443 -m tcp -m state --state INVALID,UNTRACKED -j SYNPROXY --sack-perm --timestamp --wscale 7 --mss 1460
-    # 3. en input-filter, la règles SYNPROXY doit être suivi de celle-ci pour rejeter les paquets restant en état INVALID.
-    iptables -A INPUT -i "$PRIMARY_IF" -p tcp -m multiport --dports 666,80,443 -m tcp -m state --state INVALID -j DROP
-
+    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,ACK,URG -j DROP
     iptables -A INPUT -m recent --rcheck --seconds 86400 --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables -A INPUT -m recent --remove --name portscan --mask 255.255.255.255 --rsource
     iptables -A INPUT -p tcp -m multiport --dports 25,445,1433,3389 -m recent --set --name portscan --mask 255.255.255.255 --rsource -j DROP
-    iptables -A PREROUTING -f -j DROP
-    iptables -A PREROUTING -i "$PRIMARY_IF" -p tcp -m tcp --syn -m multiport --dports 666,80,443 -m hashlimit --hashlimit-above 200/sec --hashlimit-burst 1000 --hashlimit-mode srcip --hashlimit-name syn --hashlimit-htable-size 2097152 --hashlimit-srcmask 24 -j DROP
+    iptables -t raw -A PREROUTING -f -j DROP
+    iptables -t raw -A PREROUTING -i "$PRIMARY_IF" -p tcp -m tcp --syn -m multiport --dports 666,80,443 -m hashlimit --hashlimit-above 200/sec --hashlimit-burst 1000 --hashlimit-mode srcip --hashlimit-name syn --hashlimit-htable-size 2097152 --hashlimit-srcmask 24 -j DROP
     iptables -A INPUT -i "$PRIMARY_IF" -p tcp -m connlimit --connlimit-above 100 -j REJECT
     ufw logging off
-    ufw default allow incoming comment
-    ufw default allow outgoing comment
-    ufw enable
-
-    ufw default deny incoming comment 'deny all incoming traffic'
-    ufw default deny outgoing comment 'deny all outgoing traffic'
+    ufw default deny incoming
+    ufw default allow outgoing
+    # Ne PAS passer en "deny outgoing" sans avoir vérifié la liste des règles "allow out" ci-dessous : tout le sortant non listé serait coupé
+    # ufw default deny outgoing
 
     ufw allow out 123/udp comment 'allow npd out'
     ufw allow out 53 comment 'allow npd out'
     ufw allow out http comment 'allow HTTP traffic'
     ufw allow out https comment 'allow HTTPS traffic'
     ufw allow out ftp comment 'allow FTP traffic'
-    ufw allow out sftp comment 'allow sftp backup'
     ufw allow out ssh comment  'allow ssh backup'
     ufw allow out 666/tcp comment 'allow ssh devil'
     ufw allow out whois comment 'allow whois'
@@ -195,6 +205,7 @@ configure_firewall() {
     ufw allow ftp comment 'allow FTP traffic'
     ufw allow 123/udp comment 'allow npd'
     ufw allow 666/tcp comment 'allow ssh devil'
+    ufw --force enable
     iptables -A INPUT -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
     iptables -A FORWARD -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
 
@@ -203,8 +214,8 @@ configure_firewall() {
 
 configure_psad() {
     # PSAD
-    apt-get install -y psad
-    cp --preserve /etc/psad/psad.conf /etc/psad/psad.conf.$(date +"%Y%m%d%H%M%S")
+    apt-get install -y psad rsyslog
+    cp --preserve /etc/psad/psad.conf "/etc/psad/psad.conf.$(date +"%Y%m%d%H%M%S")"
     sed -i 's/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             YOUR_EMAIL;/g' /etc/psad/psad.conf
     sed -i "s/HOSTNAME .*/HOSTNAME             $HOSTNAME;/g" /etc/psad/psad.conf
     sed -i "s/ENABLE_AUTO_IDS .*/ENABLE_AUTO_IDS             Y;/g" /etc/psad/psad.conf
@@ -215,7 +226,7 @@ configure_psad() {
     sed -i "s/AUTO_IDS_DANGER_LEVEL .*/AUTO_IDS_DANGER_LEVEL       1;/g" /etc/psad/psad.conf
     sed -i "s/EMAIL_ALERT_DANGER_LEVEL .*/EMAIL_ALERT_DANGER_LEVEL       3;/g" /etc/psad/psad.conf
     sed -i "s/AUTO_BLOCK_TIMEOUT .*/AUTO_BLOCK_TIMEOUT       600000;/g" /etc/psad/psad.conf
-    sed -i "s/IPT_SYSLOG_FILE .*/IPT_SYSLOG_FILE        /var/log/syslog;/g" /etc/psad/psad.conf
+    sed -i "s|IPT_SYSLOG_FILE .*|IPT_SYSLOG_FILE        /var/log/syslog;|g" /etc/psad/psad.conf
 
     psad -R
     psad --sig-update
@@ -229,40 +240,39 @@ configure_fail2ban() {
     cp jail.local /etc/fail2ban/
     cp scan-mysql.conf /etc/fail2ban/filter.d/
     cp phpmyadmin.conf /etc/fail2ban/filter.d/
+    cp scan.conf /etc/fail2ban/action.d/
+    install -m 755 banaction.sh unbanaction.sh /etc/fail2ban/action.d/
+
+    ### IPs jamais bannies : ADMIN_IP="1.2.3.4 5.6.7.8" bash security.sh ; par défaut l'IP de la session SSH en cours
+    local ssh_ip="${SSH_CLIENT:-}"
+    local admin_ip="${ADMIN_IP:-${ssh_ip%% *}}"
+    if [[ "$admin_ip" =~ ^[0-9a-fA-F:./\ ]+$ ]]; then
+        sed -i "s|^ignoreip = .*|& $admin_ip|" /etc/fail2ban/jail.local
+        echo "fail2ban ignoreip += $admin_ip"
+    elif [[ -n "$admin_ip" ]]; then
+        echo "WARN: ADMIN_IP ignored (not a valid IPv4/IPv6 address)" >&2
+    fi
+
+    ### Les jails postfix lisent /var/log/mail.log, créé plus tard par rsyslog/postfix : sans ce fichier le reload échoue
+    [[ -e /var/log/mail.log ]] || install -m 640 -o root -g adm /dev/null /var/log/mail.log
+
     service fail2ban start
-    fail2ban-client start
     fail2ban-client reload
 }
 
 install_lynis() {
-    ### Lynis
-    apt-get install -y git host
-    rm -rf /usr/local/lynis
-    git clone https://github.com/CISOfy/lynis /usr/local/lynis
-    mkdir -p /var/www/html/lynis
-    cat <<EOT >> /etc/apache2/sites-enabled/000-default.conf
-
-<Directory "/var/www/html">
-    AllowOverride All
-</Directory>
-
-EOT
-    service apache2 restart
-    cat <<EOT > /var/www/html/lynis/.htaccess
-AuthType Basic
-AuthName "Lynis"
-AuthUserFile "/var/www/html/lynis/.htpasswd"
-Require valid-user
-EOT
-    echo 'lynis:$apr1$AoXXpNJ2$E82n/O0IU7XY0vP/FaMCK0' > /var/www/html/lynis/.htpasswd
-    lynis audit system | ansi2html > /var/www/html/lynis/index.html
+    ### Lynis (paquet Debian) : rapport en local, rien n'est publié sur le web
+    apt-get install -y lynis
+    mkdir -p /var/log/lynis
+    chmod 750 /var/log/lynis
+    lynis audit system --no-colors --quiet --logfile /var/log/lynis/lynis.log --report-file /var/log/lynis/lynis-report.dat || true
 }
 
 configure_postfix() {
     ### Mail
     apt-get install -y mailutils postfix
     sed -i "s/inet_interfaces.*/inet_interfaces = loopback-only/g" /etc/postfix/main.cf
-    sed -i "s/smtpd_banner.*/smtpd_banner = $myhostname ESMTP/g" /etc/postfix/main.cf
+    sed -i 's/smtpd_banner.*/smtpd_banner = $myhostname ESMTP/g' /etc/postfix/main.cf
     systemctl restart postfix
     echo "This is the body of the email" | mail -s "This is the subject line" YOUR_EMAIL
 }
@@ -274,20 +284,31 @@ configure_login_policy() {
 
 cleanup_packages() {
     ### Purges les packets non utilisés
-    apt-get purge `dpkg --list | grep ^rc | awk '{ print $2; }'`
-    dpkg --list | grep "^rc" | cut -d " " -f 3 | xargs dpkg --purge
+    mapfile -t rc_pkgs < <(dpkg --list | awk '/^rc/ { print $2 }')
+    if [[ ${#rc_pkgs[@]} -gt 0 ]]; then
+        apt-get purge -y "${rc_pkgs[@]}"
+    fi
 
     ### Vérificateur de package
     apt-get install -y debsums
-    apt-get install --reinstall $(dpkg-query -S $(debsums -c 2>&1 | sed -e "s/.*file \(.*\) (.*/\1/g") | cut -d: -f1 | sort -u)
+    local changed_files changed_pkgs
+    changed_files=$(debsums -c 2>&1 | sed -e "s/.*file \(.*\) (.*/\1/g" || true)
+    if [[ -n "$changed_files" ]]; then
+        # shellcheck disable=SC2086
+        changed_pkgs=$(dpkg-query -S $changed_files 2>/dev/null | cut -d: -f1 | sort -u || true)
+        if [[ -n "$changed_pkgs" ]]; then
+            # shellcheck disable=SC2086
+            apt-get install -y --reinstall $changed_pkgs
+        fi
+    fi
 }
 
 configure_banners() {
     ## Add a legal banner to /etc/issue, to warn unauthorized users [BANN-7126]
-    echo "Serveur managed by Folken with love, les indesirables ne sont pas les bienvenus ici." > /etc/issue
+    echo "Acces reserve aux utilisateurs autorises. Les connexions sont journalisees." > /etc/issue
 
     ## Add legal banner to /etc/issue.net, to warn unauthorized users [BANN-7130]
-    echo "Serveur managed by Folken with love, les indesirables ne sont pas les bienvenus ici." > /etc/issue.net
+    echo "Acces reserve aux utilisateurs autorises. Les connexions sont journalisees." > /etc/issue.net
 }
 
 configure_monitoring() {
@@ -322,7 +343,7 @@ install_rkhunter() {
 }
 
 main() {
-    configure_apt_sources
+    check_debian_version
     harden_sudo
     generate_gpg_key
     harden_ssh
