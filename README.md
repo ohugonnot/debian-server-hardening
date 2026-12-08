@@ -47,7 +47,7 @@ sudo bash security.sh
 - Vérifie que la version est Debian 12 (bookworm) ou 13 (trixie) et refuse de continuer sinon (les dépôts APT ne sont pas modifiés)
 - Sécurise `sudo` (permissions sur `/etc/sudoers.d/`)
 - Remplace les DNS par Google DNS (`/etc/resolv.conf`, sauvegardé avant)
-- Durcit la configuration SSH via un drop-in `/etc/ssh/sshd_config.d/00-hardening.conf` (port 666, connexion par clé uniquement, chiffrements modernes), après `sshd -t` et vérification qu'une clé publique existe
+- Durcit la configuration SSH via un drop-in `/etc/ssh/sshd_config.d/00-hardening.conf` (port 666 par défaut, connexion par clé uniquement, chiffrements modernes), après `sshd -t` et vérification qu'une clé publique existe, puis contrôle que sshd écoute bien sur le nouveau port
 - Filtre les DH params faibles dans `/etc/ssh/moduli` (>= 3071 bits)
 - Configure NTPsec pour la synchronisation horaire
 - Protège `/proc` via `hidepid=2,gid=proc` dans `/etc/fstab`
@@ -56,7 +56,7 @@ sudo bash security.sh
 - Renomme l'alias phpMyAdmin pour éviter les scans automatiques
 - Active mod_evasive (anti-DDoS) et mod_security2 (WAF) pour Apache
 - Masque la version PHP (`expose_php = Off`, `allow_url_fopen = Off`)
-- Configure UFW (entrant refusé par défaut, sortant autorisé) et iptables (règles anti-scan, rate limiting SYN)
+- Configure UFW (entrant refusé par défaut sauf HTTP, HTTPS et SSH, sortant autorisé) et iptables (règles anti-scan, rate limiting SYN)
 - Installe et configure PSAD (détection de scans de ports, blocage automatique)
 - Installe et configure fail2ban avec des jails pour SSH, Apache, phpMyAdmin, Postfix… (jail `mysqld-auth` désactivé par défaut)
 - Installe Lynis (paquet Debian) et écrit son rapport dans `/var/log/lynis/` (rien n'est publié sur le web)
@@ -88,6 +88,12 @@ Pour ne jamais bannir votre propre IP, passez-la à fail2ban (`ignoreip`) :
 sudo ADMIN_IP="203.0.113.5 198.51.100.0/24" bash security.sh
 ```
 
+Le port SSH se choisit avec `SSH_PORT` (666 par défaut). Il est repris dans le drop-in sshd, dans UFW, dans la règle iptables anti-flood et dans le jail `sshd` de fail2ban :
+
+```bash
+sudo SSH_PORT=2222 bash security.sh
+```
+
 Sans `ADMIN_IP`, le script utilise l'IP de la session SSH en cours si la variable `SSH_CLIENT` est transmise (souvent perdue avec `sudo`, d'où `ADMIN_IP`).
 
 ### `.htaccess` (optionnel)
@@ -99,7 +105,9 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 ## Avant de lancer le script
 
 > **Attention :**
-> - Le port SSH passe à 666 : vérifiez que le firewall de votre hébergeur autorise ce port avant de fermer votre session en cours.
+> - Le port SSH passe à 666 (ou à `SSH_PORT`) : vérifiez que le firewall de votre hébergeur autorise ce port avant de fermer votre session en cours.
+> - Le script vérifie que sshd écoute sur le nouveau port. Si ce n'est pas le cas, il remet l'ancienne configuration SSH, s'arrête et n'active pas le pare-feu.
+> - L'ancien port SSH (22 en général) reste ouvert dans UFW, même si sshd n'y écoute plus. Quand une connexion sur le nouveau port fonctionne, fermez-le : `sudo ufw delete allow 22/tcp`.
 > - La connexion SSH par mot de passe est **désactivée** (clé uniquement). Le script s'arrête avant de toucher à sshd s'il ne trouve aucune clé publique dans `authorized_keys` de root ou de `$SUDO_USER` ; testez quand même une connexion par clé dans un second terminal.
 > - Gardez un accès console de secours pendant toute l'exécution.
 
@@ -107,7 +115,7 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 
 | Élément | Effet |
 |---|---|
-| `/etc/ssh/sshd_config.d/00-hardening.conf` | créé (ancienne version sauvegardée en `.bak.*`) ; `/etc/ssh/sshd_config` n'est plus modifié. Rechargement par `systemctl reload ssh`. |
+| `/etc/ssh/sshd_config.d/00-hardening.conf` | créé (ancienne version sauvegardée en `.bak.*`) ; `/etc/ssh/sshd_config` n'est plus modifié. Rechargement par `systemctl reload ssh`. Si `ssh.socket` est actif ou activé, il est désactivé et `ssh.service` est activé puis redémarré. |
 | `/etc/ssh/moduli` | filtré (>= 3071 bits), sauvegarde horodatée |
 | `/etc/resolv.conf` | **écrasé** : DNS Google (8.8.8.8 / 8.8.4.4), sauvegarde horodatée |
 | `/etc/fstab` | ligne `proc ... hidepid=2,gid=proc` **ajoutée** (groupe `proc` créé s'il manque) ; effet au prochain montage/redémarrage. Relancer le script ajoute la ligne une deuxième fois. |
@@ -128,7 +136,7 @@ Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --ful
 - **Vérifié (syntaxe / simulation, sur une machine Debian 12) :** `bash -n`, `sshd -t` sur la configuration combinée (OpenSSH 9.2), `apache2 -t` sur le `.htaccess` (Apache 2.4), `fail2ban-client -t` et `fail2ban-regex` sur des lignes d'exemple (fail2ban 1.0.2).
 - **Non vérifié :** les règles `iptables` (table `raw` pour les règles `PREROUTING`, hashlimit, `iptables -C` dans `banaction.sh`), `ufw`, PSAD, les installations `apt`, Postfix, AIDE, rkhunter, et tout le comportement sous Debian 13. Jamais exécuté non plus : le chemin `fail2ban-client reload` complet, la chaîne `f2b-scan` (seule la résolution de `<iptables>` a été contrôlée via `fail2ban-client -d`) et `sshd -t` n'était pas disponible dans la dernière passe de correction (seul le test de configuration fail2ban et `bash -n` l'ont été).
 - **Pare-feu :** la cible SYNPROXY a été retirée (inutile depuis Linux 4.4, et avec `--notrack` elle bloquait les nouvelles connexions SSH/HTTP/HTTPS) ; `ufw default deny outgoing` n'est plus activé (il coupait tout le sortant) ; la ligne est commentée dans le script. Les règles iptables ne survivent pas à un redémarrage (pas d'`iptables-persistent`). L'action fail2ban `scan` ne gère que l'IPv4.
-- **SSH :** si `ssh.socket` est actif (activation par socket), un changement de port demande de redémarrer le socket (`systemctl is-active ssh.socket` pour vérifier).
+- **SSH :** avec `ssh.socket` (activation par socket), sshd ignore la directive `Port`. Le script désactive donc `ssh.socket` et laisse `ssh.service` écouter lui-même.
 - **fail2ban :** le jail `phpmyadmin` lit `/var/log/auth.log` (échecs de connexion journalisés par phpMyAdmin via syslog) ; le script installe `rsyslog` car Debian 13 n'en a plus par défaut (PSAD et le jail `scan` lisent `/var/log/syslog`). Le jail `mysqld-auth` est désactivé : fail2ban refuse de démarrer si le fichier de log n'existe pas.
 - **Non idempotent :** relancer le script duplique certaines lignes (fstab, `ntp.conf`, règles iptables).
 - **Autres :** `hidepid=2` masque les processus des autres utilisateurs ; certains outils de supervision peuvent en souffrir.

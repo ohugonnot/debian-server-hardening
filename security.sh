@@ -9,6 +9,16 @@ export DEBIAN_FRONTEND=noninteractive
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
 PRIMARY_IF=$(ip route show default | awk '/default/ { print $5; exit }')
+SSH_PORT="${SSH_PORT:-666}"
+# Ports sshd answered on before the change: they stay open in ufw so the running session survives the firewall
+PREVIOUS_SSH_PORTS=()
+
+check_ssh_port() {
+    if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]] || (( SSH_PORT < 1 || SSH_PORT > 65535 )); then
+        echo "ERROR: SSH_PORT must be a port number between 1 and 65535 (got '$SSH_PORT')" >&2
+        exit 1
+    fi
+}
 
 check_debian_version() {
     ### Refuse to run on an untested release; /etc/apt/sources.list is left untouched
@@ -49,6 +59,32 @@ has_ssh_key() {
     grep -v -E '^[[:space:]]*#|command=' "$home/.ssh/authorized_keys" | grep -qE '(ssh-(rsa|ed25519|dss)|ecdsa-sha2-)'
 }
 
+sshd_listens_on() {
+    ### Every listener must be sshd: another daemon holding the port in one address family leaves sshd on IPv4 or IPv6 only
+    local listeners
+    listeners=$(ss -Hltnp "sport = :$1")
+    [[ -n "$listeners" ]] && ! grep -qv '"sshd"' <<< "$listeners"
+}
+
+wait_for_sshd_on() {
+    ### reload returns before sshd has bound its new port
+    for _ in {1..20}; do
+        if sshd_listens_on "$1"; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+
+restore_ssh_dropin() {
+    local dropin="$1" backup="$2"
+    rm -f "$dropin"
+    if [[ -e "$backup" ]]; then
+        mv "$backup" "$dropin"
+    fi
+}
+
 harden_ssh() {
     ### sshd_config.d/00-hardening.conf passe avant sshd_config (premier match gagne) et ne duplique pas "Subsystem"
     local dropin=/etc/ssh/sshd_config.d/00-hardening.conf
@@ -61,23 +97,43 @@ harden_ssh() {
         exit 1
     fi
 
+    ### Read before the drop-in is installed: the ports the admin can still reach right now
+    local port session_port
+    session_port=$(awk '{ print $4 }' <<< "${SSH_CONNECTION:-}")
+    for port in $(sshd -T | awk '$1 == "port" { print $2 }') $session_port; do
+        if [[ "$port" != "$SSH_PORT" ]]; then
+            PREVIOUS_SSH_PORTS+=("$port")
+        fi
+    done
+
     mkdir -p /etc/ssh/sshd_config.d
     local backup
     backup="$dropin.bak.$(date +"%Y%m%d%H%M%S")"
     if [[ -e "$dropin" ]]; then
         cp --preserve "$dropin" "$backup"
     fi
-    cp sshd_config "$dropin"
+    sed "s/^Port .*/Port $SSH_PORT/" sshd_config > "$dropin"
     if ! sshd -t; then
-        rm -f "$dropin"
-        if [[ -e "$backup" ]]; then
-            mv "$backup" "$dropin"
-        fi
+        restore_ssh_dropin "$dropin" "$backup"
         echo "ERROR: sshd -t failed, previous state restored, sshd not reloaded" >&2
         exit 1
     fi
-    ### reload (pas restart) : le démon reste vivant même si quelque chose cloche
-    systemctl reload ssh
+    if systemctl is-active --quiet ssh.socket || systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
+        ### A socket-activated sshd inherits the socket of ssh.socket and ignores Port: give the port back to sshd itself
+        systemctl disable --now ssh.socket
+        systemctl enable ssh.service
+        systemctl restart ssh.service
+    else
+        ### reload (pas restart) : le démon reste vivant même si quelque chose cloche
+        systemctl reload ssh
+    fi
+    if ! wait_for_sshd_on "$SSH_PORT"; then
+        echo "ERROR: sshd is not listening on port $SSH_PORT: previous SSH configuration restored, firewall left untouched" >&2
+        restore_ssh_dropin "$dropin" "$backup"
+        ### restart, not reload: sshd exits when it cannot bind the new port
+        systemctl restart ssh.service
+        exit 1
+    fi
 
     ### Augmenter la sécurité de l'encryptage SSH
     cp --preserve /etc/ssh/moduli "/etc/ssh/moduli.$(date +"%Y%m%d%H%M%S")"
@@ -179,8 +235,13 @@ configure_firewall() {
     iptables -A INPUT -m recent --remove --name portscan --mask 255.255.255.255 --rsource
     iptables -A INPUT -p tcp -m multiport --dports 25,445,1433,3389 -m recent --set --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables -t raw -A PREROUTING -f -j DROP
-    iptables -t raw -A PREROUTING -i "$PRIMARY_IF" -p tcp -m tcp --syn -m multiport --dports 666,80,443 -m hashlimit --hashlimit-above 200/sec --hashlimit-burst 1000 --hashlimit-mode srcip --hashlimit-name syn --hashlimit-htable-size 2097152 --hashlimit-srcmask 24 -j DROP
+    iptables -t raw -A PREROUTING -i "$PRIMARY_IF" -p tcp -m tcp --syn -m multiport --dports "$SSH_PORT,80,443" -m hashlimit --hashlimit-above 200/sec --hashlimit-burst 1000 --hashlimit-mode srcip --hashlimit-name syn --hashlimit-htable-size 2097152 --hashlimit-srcmask 24 -j DROP
     iptables -A INPUT -i "$PRIMARY_IF" -p tcp -m connlimit --connlimit-above 100 -j REJECT
+    ### Last stop before the firewall closes every other port
+    if ! sshd_listens_on "$SSH_PORT"; then
+        echo "ERROR: sshd is not listening on port $SSH_PORT: ufw not enabled, it would lock SSH out" >&2
+        exit 1
+    fi
     ufw logging off
     ufw default deny incoming
     ufw default allow outgoing
@@ -202,9 +263,11 @@ configure_firewall() {
 
     ufw allow http comment 'allow HTTP traffic'
     ufw allow https comment 'allow HTTPS traffic'
-    ufw allow ftp comment 'allow FTP traffic'
-    ufw allow 123/udp comment 'allow npd'
-    ufw allow 666/tcp comment 'allow ssh devil'
+    ufw allow "$SSH_PORT/tcp" comment 'allow ssh'
+    local port
+    for port in "${PREVIOUS_SSH_PORTS[@]}"; do
+        ufw allow "$port/tcp" comment 'previous ssh port'
+    done
     ufw --force enable
     iptables -A INPUT -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
     iptables -A FORWARD -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
@@ -238,6 +301,7 @@ configure_fail2ban() {
     ### FAIL2BAN
     apt-get install -y fail2ban
     cp jail.local /etc/fail2ban/
+    sed -i "/^\[sshd\]/,/^$/ s/^port .*/port    = $SSH_PORT/" /etc/fail2ban/jail.local
     cp scan-mysql.conf /etc/fail2ban/filter.d/
     cp phpmyadmin.conf /etc/fail2ban/filter.d/
     cp scan.conf /etc/fail2ban/action.d/
@@ -342,8 +406,16 @@ install_rkhunter() {
     rkhunter -c --sk --display-logfile
 }
 
+remind_previous_ssh_ports() {
+    local port
+    for port in "${PREVIOUS_SSH_PORTS[@]}"; do
+        echo "NOTE: port $port/tcp is still open in ufw. Once a login on port $SSH_PORT works: ufw delete allow $port/tcp"
+    done
+}
+
 main() {
     check_debian_version
+    check_ssh_port
     harden_sudo
     generate_gpg_key
     harden_ssh
@@ -362,6 +434,7 @@ main() {
     configure_monitoring
     install_aide
     install_rkhunter
+    remind_previous_ssh_ports
 }
 
 main "$@"
