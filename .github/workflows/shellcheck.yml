@@ -10,6 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: bash -n
-        run: for f in *.sh; do bash -n "$f"; done
+        run: for f in *.sh tests/*.sh; do bash -n "$f"; done
       - name: shellcheck
-        run: shellcheck --severity=warning *.sh
+        run: shellcheck --severity=warning *.sh tests/*.sh
