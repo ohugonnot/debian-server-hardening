@@ -279,7 +279,12 @@ configure_postfix() {
 
 configure_login_policy() {
     ### Changer la sécurité des login en 027
-    sed -i "s/UMASK.*/UMASK           027/g" /etc/login.defs
+    if grep -qE '^UMASK\s' /etc/login.defs; then
+        sed -i -E 's/^UMASK\s.*/UMASK\t\t027/' /etc/login.defs
+    else
+        ### Debian 13 ships login.defs without a UMASK line
+        printf 'UMASK\t\t027\n' >> /etc/login.defs
+    fi
 }
 
 cleanup_packages() {
