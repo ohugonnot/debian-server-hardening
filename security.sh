@@ -2,6 +2,12 @@
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
+export APT_LISTCHANGES_FRONTEND=none
+
+# A changed conffile makes dpkg prompt, and with stdin at EOF apt aborts (rc=100): keep the local version
+apt_get() {
+    apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+}
 
 [[ "$(id -u)" -ne 0 ]] && { echo "ERROR: run as root" >&2; exit 1; }
 
@@ -21,11 +27,15 @@ check_debian_version() {
 }
 
 harden_sudo() {
+    ### A fresh image has no package index yet, and not always sudo
+    apt-get update
+    apt_get install -y sudo
+
     ### Secure SUDO
     chmod 710 /etc/sudoers.d/
 
     ### Install package apt-show-versions for patch management purposes [PKGS-7394]
-    apt-get install -y apt-show-versions
+    apt_get install -y apt-show-versions
 
     ### Replace DNS by GOOGLE dns, only on request: the resolver set by the host or the provider is kept by default
     if [[ "${SET_DNS:-0}" == 1 ]]; then
@@ -39,7 +49,12 @@ EOT
 
 generate_gpg_key() {
     ### installer la lib pour encrypter
-    apt-get install -y gnupg
+    apt_get install -y gnupg
+    ### gpg asks its questions on the terminal: SKIP_GPG=1 for a run without one
+    if [[ "${SKIP_GPG:-0}" == 1 ]]; then
+        echo "SKIP_GPG=1: no GPG key generated"
+        return
+    fi
     gpg --full-generate-key
 }
 
@@ -89,7 +104,7 @@ harden_ssh() {
 
 configure_ntp() {
     ### Installer NTPsec et lui donner une règle de pool
-    apt-get install -y ntpsec
+    apt_get install -y ntpsec
     ### On a rerun the sed below would comment out the pool line added by the first run
     if ! grep -q '^pool pool\.ntp\.org iburst' /etc/ntpsec/ntp.conf; then
         cp --preserve /etc/ntpsec/ntp.conf "/etc/ntpsec/ntp.conf.$(date +"%Y%m%d%H%M%S")"
@@ -110,7 +125,7 @@ harden_proc() {
 
 configure_password_policy() {
     ### Imposer des mot de passes robustes
-    apt-get install -y libpam-pwquality
+    apt_get install -y libpam-pwquality
     cp --preserve /etc/pam.d/common-password "/etc/pam.d/common-password.$(date +"%Y%m%d%H%M%S")"
     sed -i -r -e "s/^(password\s+requisite\s+pam_pwquality.so)(.*)$/# \1\2         # commented by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")\n\1 retry=3 minlen=10 difok=3 ucredit=-1 lcredit=-1 dcredit=-1 ocredit=-1 maxrepeat=3 gecoschec         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")/" /etc/pam.d/common-password
 }
@@ -118,20 +133,25 @@ configure_password_policy() {
 install_web_stack() {
     ### Install PHP + Apache + MYSQL Server + PHPMYADMIN + certbot + composer
     apt-get update
-    apt-get upgrade -y
-    apt-get install --no-install-recommends apache2 default-mysql-server sudo
-    mysql_secure_installation
-    apt-get install --no-install-recommends php libapache2-mod-php php-mysql php-curl php-gd php-intl php-sqlite3 php-gmp php-mbstring php-xml php-zip php-apcu
+    apt_get upgrade -y
+    apt_get install -y --no-install-recommends apache2 default-mysql-server sudo
+    ### A dialogue: SKIP_MYSQL_SECURE=1 for a run without a terminal. Debian 13 no longer ships the mysql_secure_installation name
+    if [[ "${SKIP_MYSQL_SECURE:-0}" == 1 ]]; then
+        echo "SKIP_MYSQL_SECURE=1: mariadb-secure-installation not run"
+    else
+        mariadb-secure-installation
+    fi
+    apt_get install -y --no-install-recommends php libapache2-mod-php php-mysql php-curl php-gd php-intl php-sqlite3 php-gmp php-mbstring php-xml php-zip php-apcu
     a2enmod rewrite
-    apt-get install phpmyadmin
-    apt-get install certbot
-    apt-get install composer
+    apt_get install -y phpmyadmin
+    apt_get install -y certbot
+    apt_get install -y composer
     ### Renommer le phpmyadmin pour eviter les scan et les tentatives de bruteforce
     sed -i 's/Alias .*/Alias \/bdd \/usr\/share\/phpmyadmin/g' /etc/phpmyadmin/apache.conf
     service apache2 restart
 
     ### Apache 2 module anti DDOS
-    apt-get install -y --no-install-recommends apache2-utils libapache2-mod-evasive
+    apt_get install -y --no-install-recommends apache2-utils libapache2-mod-evasive
     cat << EOT > /etc/apache2/mods-enabled/evasive.conf
 <IfModule mod_evasive20.c>
 DOSHashTableSize 3097
@@ -147,7 +167,7 @@ EOT
     systemctl reload apache2
 
     ### Apache 2 mode security
-    apt-get install -y libapache2-mod-security2
+    apt_get install -y libapache2-mod-security2
     service apache2 restart
 
     ### Ne pas exposer PHP
@@ -165,7 +185,7 @@ iptables_once() {
 
 configure_firewall() {
     ### Installer et configurer le firewall
-    apt-get install -y ufw iptables
+    apt_get install -y ufw iptables
     iptables_once -A INPUT -m state --state INVALID -j DROP
     # paquet avec SYN et FIN à la fois
     iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN FIN,SYN -j DROP
@@ -229,7 +249,7 @@ configure_firewall() {
 
 configure_psad() {
     # PSAD
-    apt-get install -y psad rsyslog
+    apt_get install -y psad rsyslog
     cp --preserve /etc/psad/psad.conf "/etc/psad/psad.conf.$(date +"%Y%m%d%H%M%S")"
     sed -i 's/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             YOUR_EMAIL;/g' /etc/psad/psad.conf
     sed -i "s/HOSTNAME .*/HOSTNAME             $HOSTNAME;/g" /etc/psad/psad.conf
@@ -251,7 +271,7 @@ configure_psad() {
 
 configure_fail2ban() {
     ### FAIL2BAN
-    apt-get install -y fail2ban
+    apt_get install -y fail2ban
     cp jail.local /etc/fail2ban/
     cp scan-mysql.conf /etc/fail2ban/filter.d/
     cp phpmyadmin.conf /etc/fail2ban/filter.d/
@@ -277,7 +297,7 @@ configure_fail2ban() {
 
 install_lynis() {
     ### Lynis (paquet Debian) : rapport en local, rien n'est publié sur le web
-    apt-get install -y lynis
+    apt_get install -y lynis
     mkdir -p /var/log/lynis
     chmod 750 /var/log/lynis
     lynis audit system --no-colors --quiet --logfile /var/log/lynis/lynis.log --report-file /var/log/lynis/lynis-report.dat || true
@@ -285,7 +305,7 @@ install_lynis() {
 
 configure_postfix() {
     ### Mail
-    apt-get install -y mailutils postfix
+    apt_get install -y mailutils postfix
     sed -i "s/inet_interfaces.*/inet_interfaces = loopback-only/g" /etc/postfix/main.cf
     sed -i 's/smtpd_banner.*/smtpd_banner = $myhostname ESMTP/g' /etc/postfix/main.cf
     systemctl restart postfix
@@ -310,7 +330,7 @@ cleanup_packages() {
     fi
 
     ### Vérificateur de package
-    apt-get install -y debsums
+    apt_get install -y debsums
     local changed_files changed_pkgs
     changed_files=$(debsums -c 2>&1 | sed -e "s/.*file \(.*\) (.*/\1/g" || true)
     if [[ -n "$changed_files" ]]; then
@@ -318,7 +338,7 @@ cleanup_packages() {
         changed_pkgs=$(dpkg-query -S $changed_files 2>/dev/null | cut -d: -f1 | sort -u || true)
         if [[ -n "$changed_pkgs" ]]; then
             # shellcheck disable=SC2086
-            apt-get install -y --reinstall $changed_pkgs
+            apt_get install -y --reinstall $changed_pkgs
         fi
     fi
 }
@@ -333,19 +353,19 @@ configure_banners() {
 
 configure_monitoring() {
     ### Surveiller les users
-    apt-get install -y acct
+    apt_get install -y acct
     touch /var/log/pacct
     accton /var/log/pacct
     /etc/init.d/acct start
 
     ## Enable sysstat to collect accounting (no results) [ACCT-9626]
-    apt-get install -y sysstat
+    apt_get install -y sysstat
     sed -i 's/ENABLED="false"/ENABLED="true"/' /etc/default/sysstat
 }
 
 install_aide() {
     ### AIDE for check integrity config file
-    apt-get install -y aide aide-common
+    apt_get install -y aide aide-common
     aideinit -y -f
     ## pour tester l'integrité ensuite
     ### aide --check exits 1 to 7 when files differ from the database: a result, not a failure (14 and above are errors)
@@ -360,7 +380,7 @@ install_aide() {
 
 install_rkhunter() {
     ### Rkhunter anti rootkit
-    apt-get install -y rkhunter
+    apt_get install -y rkhunter
     sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=YOUR_EMAIL/g" /etc/rkhunter.conf
     service ssh restart
     rkhunter --propupdate
