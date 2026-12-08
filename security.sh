@@ -229,7 +229,8 @@ configure_firewall() {
 
 configure_psad() {
     # PSAD
-    apt-get install -y psad rsyslog
+    ### wget: psad --sig-update shells out to it and the minimal images lack it
+    apt-get install -y psad rsyslog wget
     cp --preserve /etc/psad/psad.conf "/etc/psad/psad.conf.$(date +"%Y%m%d%H%M%S")"
     sed -i 's/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             YOUR_EMAIL;/g' /etc/psad/psad.conf
     sed -i "s/HOSTNAME .*/HOSTNAME             $HOSTNAME;/g" /etc/psad/psad.conf
@@ -243,10 +244,9 @@ configure_psad() {
     sed -i "s/AUTO_BLOCK_TIMEOUT .*/AUTO_BLOCK_TIMEOUT       600000;/g" /etc/psad/psad.conf
     sed -i "s|IPT_SYSLOG_FILE .*|IPT_SYSLOG_FILE        /var/log/syslog;|g" /etc/psad/psad.conf
 
-    psad -R
     psad --sig-update
-    psad -H
-    service psad start
+    ### Not "psad -R": it starts daemons outside systemd, which then make "service psad start" fail and set -e abort
+    systemctl restart psad
 }
 
 configure_fail2ban() {
@@ -364,7 +364,14 @@ install_rkhunter() {
     sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=YOUR_EMAIL/g" /etc/rkhunter.conf
     service ssh restart
     rkhunter --propupdate
-    rkhunter -c --sk --display-logfile
+    local rkhunter_rc=0
+    rkhunter -c --sk --display-logfile || rkhunter_rc=$?
+    ### Exit code 1 means "warnings found", a scan result and not a failure of the run
+    if (( rkhunter_rc == 1 )); then
+        echo "WARN: rkhunter reported warnings, see /var/log/rkhunter.log" >&2
+    elif (( rkhunter_rc != 0 )); then
+        return "$rkhunter_rc"
+    fi
 }
 
 main() {
