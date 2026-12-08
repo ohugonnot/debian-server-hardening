@@ -10,14 +10,22 @@ cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 
 PRIMARY_IF=$(ip route show default | awk '/default/ { print $5; exit }')
 SSH_PORT="${SSH_PORT:-666}"
-# Ports sshd answered on before the change: they stay open in ufw so the running session survives the firewall
+# Ports sshd answered on before the change: sshd keeps them and ufw leaves them open until the admin closes them
 PREVIOUS_SSH_PORTS=()
 
 check_ssh_port() {
-    if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]] || (( SSH_PORT < 1 || SSH_PORT > 65535 )); then
-        echo "ERROR: SSH_PORT must be a port number between 1 and 65535 (got '$SSH_PORT')" >&2
+    ### No leading zero: sshd would read 0666 as 666 while this script, ufw and fail2ban keep the text as given
+    if [[ ! "$SSH_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( SSH_PORT > 65535 )); then
+        echo "ERROR: SSH_PORT must be a port number between 1 and 65535, without leading zero (got '$SSH_PORT')" >&2
         exit 1
     fi
+    ### configure_firewall bans for a day every client that sends a packet to these ports
+    case "$SSH_PORT" in
+        25|445|1433|3389)
+            echo "ERROR: SSH_PORT $SSH_PORT is one of the port scan traps of the firewall (25, 445, 1433, 3389): every SSH client would be banned" >&2
+            exit 1
+            ;;
+    esac
 }
 
 check_debian_version() {
@@ -98,9 +106,10 @@ harden_ssh() {
     fi
 
     ### Read before the drop-in is installed: the ports the admin can still reach right now
-    local port session_port
+    local port session_port previous_sshd_ports
     session_port=$(awk '{ print $4 }' <<< "${SSH_CONNECTION:-}")
-    for port in $(sshd -T | awk '$1 == "port" { print $2 }') $session_port; do
+    previous_sshd_ports=$(sshd -T | awk '$1 == "port" { print $2 }')
+    for port in $previous_sshd_ports $session_port; do
         if [[ "$port" != "$SSH_PORT" ]]; then
             PREVIOUS_SSH_PORTS+=("$port")
         fi
@@ -118,20 +127,45 @@ harden_ssh() {
         echo "ERROR: sshd -t failed, previous state restored, sshd not reloaded" >&2
         exit 1
     fi
+    ### sshd keeps its previous ports: a firewall that only allows them (ufw already active, hosting provider) cannot lock the admin out
+    local kept_ports
+    kept_ports=$(sshd -T | awk '$1 == "port" { print $2 }')
+    for port in $previous_sshd_ports; do
+        ### Port lines add up across files: a second one for the same port makes sshd fail to bind it twice
+        if ! grep -qx "$port" <<< "$kept_ports"; then
+            sed -i "/^Port $SSH_PORT\$/a Port $port" "$dropin"
+        fi
+    done
+    ### "|| true": a failed reload or start must reach the check below, which restores the previous state
+    local socket_activated=false service_was_enabled=false
     if systemctl is-active --quiet ssh.socket || systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
+        socket_activated=true
+        if systemctl is-enabled --quiet ssh.service 2>/dev/null; then
+            service_was_enabled=true
+        fi
         ### A socket-activated sshd inherits the socket of ssh.socket and ignores Port: give the port back to sshd itself
-        systemctl disable --now ssh.socket
-        systemctl enable ssh.service
-        systemctl restart ssh.service
+        ### Stopped first: on Debian 13, "enable" on the running socket-activated service makes systemd lose track of its sshd, which keeps the old port busy
+        systemctl stop ssh.socket ssh.service
+        if systemctl disable ssh.socket && systemctl enable ssh.service; then
+            systemctl start ssh.service || true
+        fi
     else
         ### reload (pas restart) : le démon reste vivant même si quelque chose cloche
-        systemctl reload ssh
+        systemctl reload ssh || true
     fi
     if ! wait_for_sshd_on "$SSH_PORT"; then
         echo "ERROR: sshd is not listening on port $SSH_PORT: previous SSH configuration restored, firewall left untouched" >&2
         restore_ssh_dropin "$dropin" "$backup"
-        ### restart, not reload: sshd exits when it cannot bind the new port
-        systemctl restart ssh.service
+        if [[ "$socket_activated" == true ]]; then
+            systemctl stop ssh.service || true
+            if [[ "$service_was_enabled" == false ]]; then
+                systemctl disable ssh.service || true
+            fi
+            systemctl enable --now ssh.socket
+        else
+            ### restart, not reload: sshd exits when it cannot bind the new port
+            systemctl restart ssh.service
+        fi
         exit 1
     fi
 
@@ -269,6 +303,8 @@ configure_firewall() {
         ufw allow "$port/tcp" comment 'previous ssh port'
     done
     ufw --force enable
+    ### Printed here too: a later step may abort before the reminder at the end of the run
+    remind_previous_ssh_ports
     iptables -A INPUT -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
     iptables -A FORWARD -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
 
@@ -409,7 +445,8 @@ install_rkhunter() {
 remind_previous_ssh_ports() {
     local port
     for port in "${PREVIOUS_SSH_PORTS[@]}"; do
-        echo "NOTE: port $port/tcp is still open in ufw. Once a login on port $SSH_PORT works: ufw delete allow $port/tcp"
+        echo "NOTE: sshd still listens on port $port and ufw still allows it. Test a login on port $SSH_PORT from another terminal before closing this session."
+        echo "      Then close port $port: sed -i '/^Port $port\$/d' /etc/ssh/sshd_config.d/00-hardening.conf && systemctl reload ssh && ufw delete allow $port/tcp"
     done
 }
 

@@ -94,6 +94,8 @@ Le port SSH se choisit avec `SSH_PORT` (666 par défaut). Il est repris dans le 
 sudo SSH_PORT=2222 bash security.sh
 ```
 
+`SSH_PORT` s'écrit sans zéro en tête (`666`, pas `0666`). Les ports 25, 445, 1433 et 3389 sont refusés : le pare-feu du script s'en sert de pièges à scanners et bannit pendant 24 heures toute machine qui les contacte.
+
 Sans `ADMIN_IP`, le script utilise l'IP de la session SSH en cours si la variable `SSH_CLIENT` est transmise (souvent perdue avec `sudo`, d'où `ADMIN_IP`).
 
 ### `.htaccess` (optionnel)
@@ -105,9 +107,10 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 ## Avant de lancer le script
 
 > **Attention :**
-> - Le port SSH passe à 666 (ou à `SSH_PORT`) : vérifiez que le firewall de votre hébergeur autorise ce port avant de fermer votre session en cours.
-> - Le script vérifie que sshd écoute sur le nouveau port. Si ce n'est pas le cas, il remet l'ancienne configuration SSH, s'arrête et n'active pas le pare-feu.
-> - L'ancien port SSH (22 en général) reste ouvert dans UFW, même si sshd n'y écoute plus. Quand une connexion sur le nouveau port fonctionne, fermez-le : `sudo ufw delete allow 22/tcp`.
+> - sshd écoute sur le nouveau port (666, ou `SSH_PORT`) **en plus** de l'ancien (22 en général). Le script ne ferme jamais l'ancien port : il continue d'écouter et reste ouvert dans UFW, y compris après un redémarrage, tant que vous ne l'avez pas fermé vous-même.
+> - Avant de fermer votre session, ouvrez un second terminal et testez une connexion sur le nouveau port (`ssh -p 666 ...`). Si elle échoue, le firewall de votre hébergeur bloque sans doute ce port : l'ancien port vous laisse le temps de corriger.
+> - Quand la connexion sur le nouveau port fonctionne, fermez l'ancien (ici 22) : `sudo sed -i '/^Port 22$/d' /etc/ssh/sshd_config.d/00-hardening.conf && sudo systemctl reload ssh && sudo ufw delete allow 22/tcp`. Le script affiche cette commande dès que le pare-feu est activé, puis à la fin. Si l'ancien port vient d'une ligne `Port` de `/etc/ssh/sshd_config`, retirez-la aussi.
+> - Le script vérifie que sshd écoute sur le nouveau port. Si ce n'est pas le cas (port déjà pris, rechargement ou redémarrage de sshd en échec), il remet l'ancienne configuration SSH, réactive `ssh.socket` s'il l'avait désactivé, s'arrête et n'active pas le pare-feu.
 > - La connexion SSH par mot de passe est **désactivée** (clé uniquement). Le script s'arrête avant de toucher à sshd s'il ne trouve aucune clé publique dans `authorized_keys` de root ou de `$SUDO_USER` ; testez quand même une connexion par clé dans un second terminal.
 > - Gardez un accès console de secours pendant toute l'exécution.
 
@@ -115,7 +118,7 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 
 | Élément | Effet |
 |---|---|
-| `/etc/ssh/sshd_config.d/00-hardening.conf` | créé (ancienne version sauvegardée en `.bak.*`) ; `/etc/ssh/sshd_config` n'est plus modifié. Rechargement par `systemctl reload ssh`. Si `ssh.socket` est actif ou activé, il est désactivé et `ssh.service` est activé puis redémarré. |
+| `/etc/ssh/sshd_config.d/00-hardening.conf` | créé (ancienne version sauvegardée en `.bak.*`) ; `/etc/ssh/sshd_config` n'est plus modifié. Les anciens ports de sshd y sont ajoutés (lignes `Port`) à côté du nouveau. Rechargement par `systemctl reload ssh`. Si `ssh.socket` est actif ou activé, `ssh.socket` et `ssh.service` sont arrêtés, `ssh.socket` est désactivé, puis `ssh.service` est activé et démarré (les sessions ouvertes survivent). |
 | `/etc/ssh/moduli` | filtré (>= 3071 bits), sauvegarde horodatée |
 | `/etc/resolv.conf` | **écrasé** : DNS Google (8.8.8.8 / 8.8.4.4), sauvegarde horodatée |
 | `/etc/fstab` | ligne `proc ... hidepid=2,gid=proc` **ajoutée** (groupe `proc` créé s'il manque) ; effet au prochain montage/redémarrage. Relancer le script ajoute la ligne une deuxième fois. |
