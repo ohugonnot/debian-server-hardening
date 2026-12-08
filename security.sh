@@ -20,22 +20,39 @@ check_debian_version() {
     esac
 }
 
+is_ip_or_network() {
+    ### IPv4 or IPv6, with an optional /prefix; iptables, psad and fail2ban choke on 999.1.1.1 or /64 on IPv4
+    local entry=$1 address=${1%%/*} prefix=""
+    if [[ "$entry" == */* ]]; then
+        prefix=${entry#*/}
+        [[ "$prefix" =~ ^[0-9]{1,3}$ ]] || return 1
+    fi
+    if [[ "$address" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+        (( 10#${BASH_REMATCH[1]} <= 255 && 10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 && 10#${BASH_REMATCH[4]} <= 255 )) || return 1
+        [[ -z "$prefix" ]] || (( 10#$prefix <= 32 ))
+    elif [[ "$address" =~ ^[0-9a-fA-F]*:[0-9a-fA-F:]+$ ]]; then
+        [[ -z "$prefix" ]] || (( 10#$prefix <= 128 ))
+    else
+        return 1
+    fi
+}
+
 resolve_admin_ip() {
     ### psad and fail2ban ban on their own: the admin address must be known before they start
     local session="${SSH_CONNECTION:-${SSH_CLIENT:-}}"
     ADMIN_IP="${ADMIN_IP:-${session%% *}}"
     local ip valid=1
-    [[ -n "${ADMIN_IP// /}" ]] || valid=0
-    for ip in $ADMIN_IP; do
-        if [[ ! "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ && ! "$ip" =~ ^[0-9a-fA-F]*:[0-9a-fA-F:]+(/[0-9]{1,3})?$ ]]; then
-            valid=0
-        fi
-    done
+    [[ -n "${ADMIN_IP// /}" && "$ADMIN_IP" =~ ^[0-9a-fA-F:./\ ]+$ ]] || valid=0
+    if (( valid )); then
+        for ip in $ADMIN_IP; do
+            is_ip_or_network "$ip" || valid=0
+        done
+    fi
     if (( ! valid )); then
-        echo "ERROR: ADMIN_IP is missing or not a list of IPv4/IPv6 addresses (got '$ADMIN_IP')." >&2
-        echo "       It is never banned by psad nor fail2ban. sudo drops SSH_CLIENT, so pass it on the command line:" >&2
+        echo "ERREUR : ADMIN_IP est absente ou n'est pas une liste d'adresses IPv4/IPv6 valides, séparées par des espaces (reçu : '$ADMIN_IP')." >&2
+        echo "         Cette adresse n'est jamais bannie par psad ni fail2ban. sudo efface SSH_CLIENT : passez-la sur la ligne de commande :" >&2
         # shellcheck disable=SC2016
-        echo '       sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
+        echo '         sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
         exit 1
     fi
 }
@@ -197,6 +214,11 @@ configure_firewall() {
     iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,ACK,URG -j DROP
     iptables -A INPUT -m recent --rcheck --seconds 86400 --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables -A INPUT -m recent --remove --name portscan --mask 255.255.255.255 --rsource
+    ### Same exemption as psad and fail2ban. RETURN, not ACCEPT: the admin must not get these ports opened. iptables is IPv4 only
+    local admin_entry
+    for admin_entry in $ADMIN_IP; do
+        [[ "$admin_entry" == *:* ]] || iptables -A INPUT -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN
+    done
     iptables -A INPUT -p tcp -m multiport --dports 25,445,1433,3389 -m recent --set --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables -t raw -A PREROUTING -f -j DROP
     iptables -t raw -A PREROUTING -i "$PRIMARY_IF" -p tcp -m tcp --syn -m multiport --dports 666,80,443 -m hashlimit --hashlimit-above 200/sec --hashlimit-burst 1000 --hashlimit-mode srcip --hashlimit-name syn --hashlimit-htable-size 2097152 --hashlimit-srcmask 24 -j DROP

@@ -37,8 +37,10 @@ cd security-debian
 # Personnaliser l'adresse e-mail avant de lancer le script
 grep -r "YOUR_EMAIL" .
 
-sudo bash security.sh
+sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 ```
+
+`sudo` efface `SSH_CLIENT` : on lit donc votre IP avant `sudo` et on la passe en `ADMIN_IP`, sinon le script s'arrête sans rien modifier (voir [Configuration](#configuration)).
 
 ---
 
@@ -57,7 +59,7 @@ sudo bash security.sh
 - Active mod_evasive (anti-DDoS) et mod_security2 (WAF) pour Apache
 - Masque la version PHP (`expose_php = Off`, `allow_url_fopen = Off`)
 - Configure UFW (entrant refusé par défaut, sortant autorisé) et iptables (règles anti-scan, rate limiting SYN)
-- Installe et configure PSAD (détection de scans de ports, blocage automatique à partir du niveau de danger 3, soit 150 paquets, pendant 600000 secondes ; `ADMIN_IP` n'est jamais bloquée)
+- Installe et configure PSAD (détection de scans de ports, blocage automatique à partir du niveau de danger 3, soit 150 paquets, pendant 600000 secondes ; `ADMIN_IP` n'est jamais bloquée par PSAD)
 - Installe et configure fail2ban avec des jails pour SSH, Apache, phpMyAdmin, Postfix… (jail `mysqld-auth` désactivé par défaut)
 - Installe Lynis (paquet Debian) et écrit son rapport dans `/var/log/lynis/` (rien n'est publié sur le web)
 - Configure Postfix en mode loopback-only
@@ -82,17 +84,15 @@ Avant de lancer le script, remplacez le placeholder `YOUR_EMAIL` par votre adres
 sed -i 's/YOUR_EMAIL/votre@email.com/g' security.sh jail.local
 ```
 
-PSAD et fail2ban bannissent tout seuls. Le script a donc besoin de votre IP (`ADMIN_IP`) pour ne jamais la bannir : il l'écrit dans `/etc/psad/auto_dl` (niveau de danger 0) et dans `ignoreip` de fail2ban. Plusieurs adresses ou réseaux sont possibles, séparés par des espaces :
-
-```bash
-sudo ADMIN_IP="203.0.113.5 198.51.100.0/24" bash security.sh
-```
-
-Sans `ADMIN_IP`, le script prend l'IP de la session SSH en cours (`SSH_CONNECTION`, sinon `SSH_CLIENT`). `sudo` efface ces variables : dans ce cas le script s'arrête avec un message d'erreur avant de modifier quoi que ce soit. Pour lui passer l'IP de votre session :
+PSAD et fail2ban bannissent tout seuls. Le script a donc besoin de votre IP (`ADMIN_IP`) pour ne jamais la bannir : il l'écrit dans `/etc/psad/auto_dl` (niveau de danger 0) et dans `ignoreip` de fail2ban. La commande à utiliser est :
 
 ```bash
 sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 ```
+
+`sudo` efface `SSH_CONNECTION` et `SSH_CLIENT` : sans `ADMIN_IP` passé sur la ligne de commande, le script s'arrête avec un message d'erreur avant de modifier quoi que ce soit. Pour exempter plusieurs adresses ou réseaux, remplacez la valeur par une liste séparée par des espaces, par exemple `ADMIN_IP="203.0.113.5 198.51.100.0/24"`. Une valeur invalide (octet supérieur à 255, préfixe `/33` ou plus en IPv4, `/129` ou plus en IPv6, caractère inattendu) est refusée avant toute modification.
+
+`ADMIN_IP` n'est jamais bannie par PSAD ni par fail2ban, et la règle iptables anti-scan (`recent`, ports 25, 445, 1433 et 3389) l'ignore aussi (IPv4 seulement). Les autres règles (`connlimit`, `hashlimit` SYN) s'appliquent à elle comme aux autres.
 
 Si votre IP change (connexion sans IP fixe), donnez le réseau de votre fournisseur ou gardez un accès console.
 
