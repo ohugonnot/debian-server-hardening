@@ -46,7 +46,7 @@ sudo bash security.sh
 
 - Vérifie que la version est Debian 12 (bookworm) ou 13 (trixie) et refuse de continuer sinon (les dépôts APT ne sont pas modifiés)
 - Sécurise `sudo` (permissions sur `/etc/sudoers.d/`)
-- Remplace les DNS par Google DNS (`/etc/resolv.conf`, sauvegardé avant)
+- Sur demande seulement (`SET_DNS=1`), remplace les DNS par Google DNS (`/etc/resolv.conf`, sauvegardé avant)
 - Durcit la configuration SSH via un drop-in `/etc/ssh/sshd_config.d/00-hardening.conf` (port 666, connexion par clé uniquement, chiffrements modernes), après `sshd -t` et vérification qu'une clé publique existe
 - Filtre les DH params faibles dans `/etc/ssh/moduli` (>= 3071 bits)
 - Configure NTPsec pour la synchronisation horaire
@@ -90,6 +90,12 @@ sudo ADMIN_IP="203.0.113.5 198.51.100.0/24" bash security.sh
 
 Sans `ADMIN_IP`, le script utilise l'IP de la session SSH en cours si la variable `SSH_CLIENT` est transmise (souvent perdue avec `sudo`, d'où `ADMIN_IP`).
 
+Le script ne touche plus à `/etc/resolv.conf`. Pour passer quand même aux DNS Google (8.8.8.8 et 8.8.4.4) :
+
+```bash
+sudo SET_DNS=1 bash security.sh
+```
+
 ### `.htaccess` (optionnel)
 
 Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.4 (il n'est pas appliqué par `security.sh`) : pas de listing de répertoire, blocage de `.htaccess`/`.htpasswd`, cache navigateur, compression, en-têtes de sécurité (`X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`). Il demande `AllowOverride All` et les modules `headers`, `expires`, `deflate`, `rewrite`.
@@ -109,7 +115,7 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 |---|---|
 | `/etc/ssh/sshd_config.d/00-hardening.conf` | créé (ancienne version sauvegardée en `.bak.*`) ; `/etc/ssh/sshd_config` n'est plus modifié. Rechargement par `systemctl reload ssh`. |
 | `/etc/ssh/moduli` | filtré (>= 3071 bits), sauvegarde horodatée |
-| `/etc/resolv.conf` | **écrasé** : DNS Google (8.8.8.8 / 8.8.4.4), sauvegarde horodatée |
+| `/etc/resolv.conf` | inchangé par défaut ; avec `SET_DNS=1`, **écrasé** : DNS Google (8.8.8.8 / 8.8.4.4), sauvegarde horodatée |
 | `/etc/fstab` | ligne `proc ... hidepid=2,gid=proc` **ajoutée** (groupe `proc` créé s'il manque) ; effet au prochain montage/redémarrage. Si `/etc/fstab` monte déjà `/proc`, rien n'est ajouté. |
 | `/etc/issue`, `/etc/issue.net` | **écrasés** (sans sauvegarde) par le bandeau neutre ; `/etc/issue` est aussi affiché par SSH (`Banner`) |
 | `/etc/apt/sources.list` | **plus touché** (les anciennes versions du script l'écrasaient avec bookworm) |
@@ -132,6 +138,17 @@ Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --ful
 - **fail2ban :** le jail `phpmyadmin` lit `/var/log/auth.log` (échecs de connexion journalisés par phpMyAdmin via syslog) ; le script installe `rsyslog` car Debian 13 n'en a plus par défaut (PSAD et le jail `scan` lisent `/var/log/syslog`). Le jail `mysqld-auth` est désactivé : fail2ban refuse de démarrer si le fichier de log n'existe pas.
 - **Relance :** relancer le script n'ajoute plus de doublon dans `/etc/fstab`, dans `ntp.conf` ni dans les règles iptables (chaque règle est testée avec `iptables -C` avant d'être ajoutée).
 - **Autres :** `hidepid=2` masque les processus des autres utilisateurs ; certains outils de supervision peuvent en souffrir.
+
+## Tests
+
+`tests/config-tests.sh` vérifie les fichiers de configuration avec les vrais programmes : `sshd -T` (port, connexion par mot de passe coupée, root par clé seulement), `fail2ban-client -t`, et `fail2ban-regex` sur des lignes de log d'exemple pour les filtres `phpmyadmin` et `scan-mysql`. Le script installe des paquets et écrit dans `/etc` : il refuse de tourner hors d'un conteneur.
+
+```bash
+docker run --rm -v "$PWD":/repo:ro debian:12 bash /repo/tests/config-tests.sh
+docker run --rm -v "$PWD":/repo:ro debian:13 bash /repo/tests/config-tests.sh
+```
+
+La CI lance ce script sur Debian 12 et Debian 13 à chaque push. Il ne lance pas `security.sh`.
 
 ## Avertissement
 

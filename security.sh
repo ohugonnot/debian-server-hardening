@@ -27,12 +27,14 @@ harden_sudo() {
     ### Install package apt-show-versions for patch management purposes [PKGS-7394]
     apt-get install -y apt-show-versions
 
-    ### Replace DNS by GOOGLE dns
-    cp --preserve /etc/resolv.conf "/etc/resolv.conf.$(date +"%Y%m%d%H%M%S")"
-    cat <<EOT > /etc/resolv.conf
+    ### Replace DNS by GOOGLE dns, only on request: the resolver set by the host or the provider is kept by default
+    if [[ "${SET_DNS:-0}" == 1 ]]; then
+        cp --preserve /etc/resolv.conf "/etc/resolv.conf.$(date +"%Y%m%d%H%M%S")"
+        cat <<EOT > /etc/resolv.conf
 nameserver 8.8.8.8
 nameserver 8.8.4.4
 EOT
+    fi
 }
 
 generate_gpg_key() {
@@ -292,7 +294,12 @@ configure_postfix() {
 
 configure_login_policy() {
     ### Changer la sécurité des login en 027
-    sed -i "s/UMASK.*/UMASK           027/g" /etc/login.defs
+    if grep -qE '^UMASK\s' /etc/login.defs; then
+        sed -i -E 's/^UMASK\s.*/UMASK\t\t027/' /etc/login.defs
+    else
+        ### Debian 13 ships login.defs without a UMASK line
+        printf 'UMASK\t\t027\n' >> /etc/login.defs
+    fi
 }
 
 cleanup_packages() {
@@ -338,12 +345,17 @@ configure_monitoring() {
 
 install_aide() {
     ### AIDE for check integrity config file
-    apt-get install -y aide
-    aide.wrapper --init
+    apt-get install -y aide aide-common
+    aideinit -y -f
     ## pour tester l'integrité ensuite
-    aide.wrapper --check
-    ## pour accepter des changements
-    aide.wrapper --update
+    ### aide --check exits 1 to 7 when files differ from the database: a result, not a failure (14 and above are errors)
+    local check_status=0
+    aide --config /etc/aide/aide.conf --check || check_status=$?
+    if (( check_status > 7 )); then
+        echo "ERROR: aide --check failed (exit code $check_status)" >&2
+        exit 1
+    fi
+    ## pour accepter des changements : aideinit -y -f
 }
 
 install_rkhunter() {
