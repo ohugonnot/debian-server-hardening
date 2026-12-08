@@ -110,7 +110,7 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 | `/etc/ssh/sshd_config.d/00-hardening.conf` | créé (ancienne version sauvegardée en `.bak.*`) ; `/etc/ssh/sshd_config` n'est plus modifié. Rechargement par `systemctl reload ssh`. |
 | `/etc/ssh/moduli` | filtré (>= 3071 bits), sauvegarde horodatée |
 | `/etc/resolv.conf` | **écrasé** : DNS Google (8.8.8.8 / 8.8.4.4), sauvegarde horodatée |
-| `/etc/fstab` | ligne `proc ... hidepid=2,gid=proc` **ajoutée** (groupe `proc` créé s'il manque) ; effet au prochain montage/redémarrage. Relancer le script ajoute la ligne une deuxième fois. |
+| `/etc/fstab` | ligne `proc ... hidepid=2,gid=proc` **ajoutée** (groupe `proc` créé s'il manque) ; effet au prochain montage/redémarrage. Si `/etc/fstab` monte déjà `/proc`, rien n'est ajouté. |
 | `/etc/issue`, `/etc/issue.net` | **écrasés** (sans sauvegarde) par le bandeau neutre ; `/etc/issue` est aussi affiché par SSH (`Banner`) |
 | `/etc/apt/sources.list` | **plus touché** (les anciennes versions du script l'écrasaient avec bookworm) |
 | `/etc/ntpsec/ntp.conf`, `/etc/pam.d/common-password`, `/etc/psad/psad.conf` | modifiés, sauvegardes horodatées |
@@ -130,7 +130,7 @@ Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --ful
 - **Pare-feu :** la cible SYNPROXY a été retirée (inutile depuis Linux 4.4, et avec `--notrack` elle bloquait les nouvelles connexions SSH/HTTP/HTTPS) ; `ufw default deny outgoing` n'est plus activé (il coupait tout le sortant) ; la ligne est commentée dans le script. Les règles iptables ne survivent pas à un redémarrage (pas d'`iptables-persistent`). L'action fail2ban `scan` ne gère que l'IPv4.
 - **SSH :** si `ssh.socket` est actif (activation par socket), un changement de port demande de redémarrer le socket (`systemctl is-active ssh.socket` pour vérifier).
 - **fail2ban :** le jail `phpmyadmin` lit `/var/log/auth.log` (échecs de connexion journalisés par phpMyAdmin via syslog) ; le script installe `rsyslog` car Debian 13 n'en a plus par défaut (PSAD et le jail `scan` lisent `/var/log/syslog`). Le jail `mysqld-auth` est désactivé : fail2ban refuse de démarrer si le fichier de log n'existe pas.
-- **Non idempotent :** relancer le script duplique certaines lignes (fstab, `ntp.conf`, règles iptables).
+- **Relance :** relancer le script n'ajoute plus de doublon dans `/etc/fstab`, dans `ntp.conf` ni dans les règles iptables (chaque règle est testée avec `iptables -C` avant d'être ajoutée).
 - **Autres :** `hidepid=2` masque les processus des autres utilisateurs ; certains outils de supervision peuvent en souffrir.
 
 ## Avertissement

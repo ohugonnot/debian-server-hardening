@@ -88,17 +88,22 @@ harden_ssh() {
 configure_ntp() {
     ### Installer NTPsec et lui donner une règle de pool
     apt-get install -y ntpsec
-    cp --preserve /etc/ntpsec/ntp.conf "/etc/ntpsec/ntp.conf.$(date +"%Y%m%d%H%M%S")"
-    sed -i -r -e "s/^((server|pool).*)/# \1         # commented by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")/" /etc/ntpsec/ntp.conf
-    echo -e "\npool pool.ntp.org iburst         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")" | tee -a /etc/ntpsec/ntp.conf
+    ### On a rerun the sed below would comment out the pool line added by the first run
+    if ! grep -q '^pool pool\.ntp\.org iburst' /etc/ntpsec/ntp.conf; then
+        cp --preserve /etc/ntpsec/ntp.conf "/etc/ntpsec/ntp.conf.$(date +"%Y%m%d%H%M%S")"
+        sed -i -r -e "s/^((server|pool).*)/# \1         # commented by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")/" /etc/ntpsec/ntp.conf
+        echo -e "\npool pool.ntp.org iburst         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")" | tee -a /etc/ntpsec/ntp.conf
+    fi
     service ntpsec restart
 }
 
 harden_proc() {
     ### Sécurisé le PROC (le groupe "proc" doit exister, sinon l'entrée fstab échoue au montage)
     getent group proc > /dev/null || groupadd --system proc
-    cp --preserve /etc/fstab "/etc/fstab.$(date +"%Y%m%d%H%M%S")"
-    echo -e "\nproc     /proc     proc     defaults,hidepid=2,gid=proc     0     0         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")" | tee -a /etc/fstab
+    if ! awk '$1 !~ /^#/ && $2 == "/proc" { found = 1 } END { exit !found }' /etc/fstab; then
+        cp --preserve /etc/fstab "/etc/fstab.$(date +"%Y%m%d%H%M%S")"
+        echo -e "\nproc     /proc     proc     defaults,hidepid=2,gid=proc     0     0         # added by $(whoami) on $(date +"%Y-%m-%d @ %H:%M:%S")" | tee -a /etc/fstab
+    fi
 }
 
 configure_password_policy() {
@@ -149,38 +154,46 @@ EOT
     sed -i 's/#\?allow_url_fopen.*/allow_url_fopen = Off/g' /etc/php/*/*/php.ini
 }
 
+iptables_once() {
+    ### Same arguments as "iptables -A": a rule that is already there is not appended again on a rerun
+    if ! iptables "${@/#-A/-C}" 2>/dev/null; then
+        iptables "$@"
+    fi
+}
+
 configure_firewall() {
     ### Installer et configurer le firewall
     apt-get install -y ufw iptables
-    iptables -A INPUT -m state --state INVALID -j DROP
+    iptables_once -A INPUT -m state --state INVALID -j DROP
     # paquet avec SYN et FIN à la fois
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN FIN,SYN -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN FIN,SYN -j DROP
     # paquet avec SYN et RST à la fois
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags SYN,RST SYN,RST -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags SYN,RST SYN,RST -j DROP
     # paquet avec FIN et RST à la fois
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,RST FIN,RST -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,RST FIN,RST -j DROP
     # paquet avec FIN mais sans ACK
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,ACK FIN -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,ACK FIN -j DROP
     # paquet avec URG mais sans ACK
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags ACK,URG URG -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags ACK,URG URG -j DROP
     # paquet avec PSH mais sans ACK
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags PSH,ACK PSH -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags PSH,ACK PSH -j DROP
     # paquet avec tous les flags à 1 <=> XMAS scan dans Nmap
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,PSH,ACK,URG -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,PSH,ACK,URG -j DROP
     # paquet avec tous les flags à 0 <=> Null scan dans Nmap
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG NONE -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG NONE -j DROP
     # paquet avec FIN,PSH, et URG mais sans SYN, RST ou ACK
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,PSH,URG -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,PSH,URG -j DROP
     # paquet avec FIN,SYN,PSH,URG mais sans ACK ou RST
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,PSH,URG -j DROP
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,PSH,URG -j DROP
     # paquet avec FIN,SYN,RST,ACK,URG à 1 mais pas PSH
-    iptables -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,ACK,URG -j DROP
-    iptables -A INPUT -m recent --rcheck --seconds 86400 --name portscan --mask 255.255.255.255 --rsource -j DROP
-    iptables -A INPUT -m recent --remove --name portscan --mask 255.255.255.255 --rsource
-    iptables -A INPUT -p tcp -m multiport --dports 25,445,1433,3389 -m recent --set --name portscan --mask 255.255.255.255 --rsource -j DROP
-    iptables -t raw -A PREROUTING -f -j DROP
-    iptables -t raw -A PREROUTING -i "$PRIMARY_IF" -p tcp -m tcp --syn -m multiport --dports 666,80,443 -m hashlimit --hashlimit-above 200/sec --hashlimit-burst 1000 --hashlimit-mode srcip --hashlimit-name syn --hashlimit-htable-size 2097152 --hashlimit-srcmask 24 -j DROP
-    iptables -A INPUT -i "$PRIMARY_IF" -p tcp -m connlimit --connlimit-above 100 -j REJECT
+    iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,ACK,URG -j DROP
+    iptables_once -A INPUT -m recent --rcheck --seconds 86400 --name portscan --mask 255.255.255.255 --rsource -j DROP
+    iptables_once -A INPUT -m recent --remove --name portscan --mask 255.255.255.255 --rsource
+    iptables_once -A INPUT -p tcp -m multiport --dports 25,445,1433,3389 -m recent --set --name portscan --mask 255.255.255.255 --rsource -j DROP
+    iptables_once -t raw -A PREROUTING -f -j DROP
+    ### The kernel caps the hash table at 1048576 buckets: a larger value is stored capped and never matches "iptables -C"
+    iptables_once -t raw -A PREROUTING -i "$PRIMARY_IF" -p tcp -m tcp --syn -m multiport --dports 666,80,443 -m hashlimit --hashlimit-above 200/sec --hashlimit-burst 1000 --hashlimit-mode srcip --hashlimit-name syn --hashlimit-htable-size 1048576 --hashlimit-srcmask 24 -j DROP
+    iptables_once -A INPUT -i "$PRIMARY_IF" -p tcp -m connlimit --connlimit-above 100 -j REJECT
     ufw logging off
     ufw default deny incoming
     ufw default allow outgoing
@@ -206,8 +219,8 @@ configure_firewall() {
     ufw allow 123/udp comment 'allow npd'
     ufw allow 666/tcp comment 'allow ssh devil'
     ufw --force enable
-    iptables -A INPUT -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
-    iptables -A FORWARD -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
+    iptables_once -A INPUT -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
+    iptables_once -A FORWARD -j LOG --log-tcp-options --log-prefix "[IPTABLES] "
 
     ufw reload
 }
