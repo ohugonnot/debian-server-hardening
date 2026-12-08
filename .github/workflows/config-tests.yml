@@ -1,0 +1,18 @@
+name: config-tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  config-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ["12", "13"]
+    container: debian:${{ matrix.debian }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: sshd, fail2ban and filter checks
+        run: bash tests/config-tests.sh
