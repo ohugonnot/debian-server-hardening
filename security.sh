@@ -244,7 +244,8 @@ configure_psad() {
     sed -i "s/AUTO_BLOCK_TIMEOUT .*/AUTO_BLOCK_TIMEOUT       600000;/g" /etc/psad/psad.conf
     sed -i "s|IPT_SYSLOG_FILE .*|IPT_SYSLOG_FILE        /var/log/syslog;|g" /etc/psad/psad.conf
 
-    psad --sig-update
+    ### A download failure (rc 2) keeps the packaged signatures and must not stop the run
+    psad --sig-update || echo "WARN: psad --sig-update failed (rc $?), keeping the packaged signatures" >&2
     ### Not "psad -R": it starts daemons outside systemd, which then make "service psad start" fail and set -e abort
     systemctl restart psad
 }
@@ -364,11 +365,15 @@ install_rkhunter() {
     sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=YOUR_EMAIL/g" /etc/rkhunter.conf
     service ssh restart
     rkhunter --propupdate
-    local rkhunter_rc=0
+    local rkhunter_rc=0 rkhunter_log=/var/log/rkhunter.log run_start log_is_fresh=0
+    run_start=$(mktemp)
     rkhunter -c --sk --display-logfile || rkhunter_rc=$?
-    ### Exit code 1 means "warnings found", a scan result and not a failure of the run
-    if (( rkhunter_rc == 1 )); then
-        echo "WARN: rkhunter reported warnings, see /var/log/rkhunter.log" >&2
+    [[ "$rkhunter_log" -nt "$run_start" ]] && log_is_fresh=1
+    rm -f "$run_start"
+    ### Exit code 1 also covers config errors and bad flags: it is a scan result only if this run's log has warnings and no error
+    if (( rkhunter_rc == 1 && log_is_fresh )) \
+        && grep -Eq '^\[[0-9:]+\] +Warning:' "$rkhunter_log" && ! grep -Eq '^\[[0-9:]+\] +(Error|Invalid)' "$rkhunter_log"; then
+        echo "WARN: rkhunter reported warnings, see $rkhunter_log" >&2
     elif (( rkhunter_rc != 0 )); then
         return "$rkhunter_rc"
     fi
