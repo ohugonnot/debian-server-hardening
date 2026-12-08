@@ -21,6 +21,10 @@ check_debian_version() {
 }
 
 harden_sudo() {
+    ### A fresh image has no package index yet, and not always sudo
+    apt-get update
+    apt-get install -y sudo
+
     ### Secure SUDO
     chmod 710 /etc/sudoers.d/
 
@@ -38,6 +42,11 @@ EOT
 generate_gpg_key() {
     ### installer la lib pour encrypter
     apt-get install -y gnupg
+    ### gpg asks its questions on the terminal: SKIP_GPG=1 for a run without one
+    if [[ "${SKIP_GPG:-0}" == 1 ]]; then
+        echo "SKIP_GPG=1: no GPG key generated"
+        return
+    fi
     gpg --full-generate-key
 }
 
@@ -112,13 +121,18 @@ install_web_stack() {
     ### Install PHP + Apache + MYSQL Server + PHPMYADMIN + certbot + composer
     apt-get update
     apt-get upgrade -y
-    apt-get install --no-install-recommends apache2 default-mysql-server sudo
-    mysql_secure_installation
-    apt-get install --no-install-recommends php libapache2-mod-php php-mysql php-curl php-gd php-intl php-sqlite3 php-gmp php-mbstring php-xml php-zip php-apcu
+    apt-get install -y --no-install-recommends apache2 default-mysql-server sudo
+    ### A dialogue: SKIP_MYSQL_SECURE=1 for a run without a terminal. Debian 13 no longer ships the mysql_secure_installation name
+    if [[ "${SKIP_MYSQL_SECURE:-0}" == 1 ]]; then
+        echo "SKIP_MYSQL_SECURE=1: mariadb-secure-installation not run"
+    else
+        mariadb-secure-installation
+    fi
+    apt-get install -y --no-install-recommends php libapache2-mod-php php-mysql php-curl php-gd php-intl php-sqlite3 php-gmp php-mbstring php-xml php-zip php-apcu
     a2enmod rewrite
-    apt-get install phpmyadmin
-    apt-get install certbot
-    apt-get install composer
+    apt-get install -y phpmyadmin
+    apt-get install -y certbot
+    apt-get install -y composer
     ### Renommer le phpmyadmin pour eviter les scan et les tentatives de bruteforce
     sed -i 's/Alias .*/Alias \/bdd \/usr\/share\/phpmyadmin/g' /etc/phpmyadmin/apache.conf
     service apache2 restart

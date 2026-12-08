@@ -120,7 +120,18 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 | `/etc/fail2ban/` | `jail.local`, filtres `phpmyadmin`/`scan-mysql`, action `scan` et `banaction.sh`/`unbanaction.sh` copiés |
 | iptables / UFW | règles ajoutées (non persistantes pour iptables) ; UFW activé avec `--force` |
 
-Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --full-generate-key`, `mysql_secure_installation`, l'installation de phpMyAdmin (dbconfig) et plusieurs `apt-get install` sans `-y` qui demandent confirmation.
+Deux étapes posent encore des questions au clavier : `gpg --full-generate-key` et `mariadb-secure-installation`. Pour lancer le script sans personne devant l'écran, sautez-les :
+
+```bash
+sudo SKIP_GPG=1 SKIP_MYSQL_SECURE=1 bash security.sh
+```
+
+| Variable | Effet |
+|---|---|
+| `SKIP_GPG=1` | ne génère pas de clé GPG |
+| `SKIP_MYSQL_SECURE=1` | ne lance pas `mariadb-secure-installation` (à lancer à la main ensuite, sinon MariaDB garde ses réglages d'installation) |
+
+Tous les `apt-get install` passent maintenant avec `-y`, et `apt-get update` est lancé avant la première installation.
 
 ## Limites connues et versions
 
