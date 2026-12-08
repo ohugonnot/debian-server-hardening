@@ -31,8 +31,8 @@ Script et configurations pour renforcer la sécurité d'un serveur Debian 12 ou 
 ## Utilisation
 
 ```bash
-git clone https://github.com/ohugonnot/security-debian.git
-cd security-debian
+git clone https://github.com/ohugonnot/debian-server-hardening.git
+cd debian-server-hardening
 
 # Personnaliser l'adresse e-mail avant de lancer le script
 grep -r "YOUR_EMAIL" .
@@ -137,7 +137,109 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 | `/etc/fail2ban/` | `jail.local`, filtres `phpmyadmin`/`scan-mysql`, action `scan` et `banaction.sh`/`unbanaction.sh` copiés |
 | iptables / UFW | règles ajoutées (non persistantes pour iptables) ; UFW activé avec `--force` |
 
-Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --full-generate-key`, `mysql_secure_installation`, l'installation de phpMyAdmin (dbconfig) et plusieurs `apt-get install` sans `-y` qui demandent confirmation.
+Deux étapes posent encore des questions au clavier : `gpg --full-generate-key` et `mariadb-secure-installation`. Pour lancer le script sans personne devant l'écran, sautez-les :
+
+```bash
+sudo SKIP_GPG=1 SKIP_MYSQL_SECURE=1 bash security.sh
+```
+
+| Variable | Effet |
+|---|---|
+| `SKIP_GPG=1` | ne génère pas de clé GPG |
+| `SKIP_MYSQL_SECURE=1` | ne lance pas `mariadb-secure-installation` (à lancer à la main ensuite, sinon MariaDB garde ses réglages d'installation) |
+
+Tous les `apt-get install` passent maintenant avec `-y`, et `apt-get update` est lancé avant la première installation.
+
+## Rollback (revenir en arrière)
+
+Lancez ces commandes en root, depuis la console de secours si SSH ne répond plus. Chaque bloc est indépendant : prenez seulement ceux dont vous avez besoin.
+
+Le script garde une copie datée de plusieurs fichiers, par exemple `/etc/fstab.20250131120000`. Dans les commandes, remplacez `AAAAMMJJHHMMSS` par la date de la copie à reprendre (la commande `ls` de chaque bloc les affiche).
+
+### Pare-feu (UFW et iptables)
+
+À faire en premier si vous êtes bloqué dehors. `ufw disable` rouvre tout l'entrant. Les trois commandes `iptables` vident les règles ajoutées à la main par le script (elles disparaissent aussi au redémarrage). Elles vident aussi les bans en cours de fail2ban et de PSAD.
+
+```bash
+sudo ufw disable
+sudo iptables -F INPUT
+sudo iptables -F FORWARD
+sudo iptables -t raw -F PREROUTING
+```
+
+Pour effacer aussi les règles enregistrées dans UFW : `sudo ufw --force reset`.
+
+### fail2ban
+
+```bash
+sudo fail2ban-client unban --all
+sudo systemctl disable --now fail2ban
+sudo rm /etc/fail2ban/jail.local
+sudo rm /etc/fail2ban/filter.d/scan-mysql.conf /etc/fail2ban/filter.d/phpmyadmin.conf
+sudo rm /etc/fail2ban/action.d/scan.conf /etc/fail2ban/action.d/banaction.sh /etc/fail2ban/action.d/unbanaction.sh
+```
+
+Pour garder fail2ban avec ses réglages Debian d'origine, relancez-le ensuite : `sudo systemctl enable --now fail2ban`.
+
+### PSAD
+
+```bash
+sudo psad --Flush
+sudo systemctl disable --now psad
+ls /etc/psad/psad.conf.*
+sudo cp /etc/psad/psad.conf.AAAAMMJJHHMMSS /etc/psad/psad.conf
+```
+
+`psad --Flush` retire les IP que PSAD a bloquées.
+
+### SSH
+
+Sans le drop-in, sshd revient au port 22 et aux réglages de `/etc/ssh/sshd_config`. Si UFW reste actif, la première commande ouvre le port 22 avant le changement, sinon vous seriez bloqué dehors.
+
+```bash
+sudo ufw allow 22/tcp
+sudo rm /etc/ssh/sshd_config.d/00-hardening.conf
+sudo sshd -t
+sudo systemctl reload ssh
+ls /etc/ssh/moduli.*
+sudo cp /etc/ssh/moduli.AAAAMMJJHHMMSS /etc/ssh/moduli
+```
+
+Gardez votre session ouverte et testez une nouvelle connexion sur le port 22 dans un second terminal.
+
+### `/proc` (fstab)
+
+```bash
+sudo sed -i '/hidepid=2,gid=proc/d' /etc/fstab
+sudo mount -o remount,hidepid=0 /proc
+```
+
+### umask
+
+Sur Debian 12, la valeur d'origine est 022 :
+
+```bash
+sudo sed -i -E 's/^UMASK\s.*/UMASK\t\t022/' /etc/login.defs
+```
+
+Sur Debian 13, le fichier d'origine n'a pas de ligne `UMASK` et le script en ajoute une à la fin : il faut la supprimer.
+
+```bash
+sudo sed -i -E '/^UMASK\s/d' /etc/login.defs
+```
+
+### DNS
+
+Seulement si le script a remplacé vos DNS dans `/etc/resolv.conf` :
+
+```bash
+ls /etc/resolv.conf.*
+sudo cp /etc/resolv.conf.AAAAMMJJHHMMSS /etc/resolv.conf
+```
+
+### Ce qui n'a pas de sauvegarde
+
+`/etc/issue`, `/etc/issue.net`, `/etc/apache2/mods-enabled/evasive.conf` et les `php.ini` sont modifiés sans copie. Les paquets installés restent en place : retirez-les avec `apt-get purge` si besoin.
 
 ## Limites connues et versions
 
