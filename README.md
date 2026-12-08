@@ -194,7 +194,11 @@ Sur Debian 12, la valeur d'origine est 022 :
 sudo sed -i -E 's/^UMASK\s.*/UMASK\t\t022/' /etc/login.defs
 ```
 
-Sur Debian 13, le fichier d'origine n'a pas de ligne `UMASK` : il n'y a rien à remettre.
+Sur Debian 13, le fichier d'origine n'a pas de ligne `UMASK` et le script en ajoute une à la fin : il faut la supprimer.
+
+```bash
+sudo sed -i -E '/^UMASK\s/d' /etc/login.defs
+```
 
 ### DNS
 
