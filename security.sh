@@ -27,12 +27,14 @@ harden_sudo() {
     ### Install package apt-show-versions for patch management purposes [PKGS-7394]
     apt-get install -y apt-show-versions
 
-    ### Replace DNS by GOOGLE dns
-    cp --preserve /etc/resolv.conf "/etc/resolv.conf.$(date +"%Y%m%d%H%M%S")"
-    cat <<EOT > /etc/resolv.conf
+    ### Replace DNS by GOOGLE dns, only on request: the resolver set by the host or the provider is kept by default
+    if [[ "${SET_DNS:-0}" == 1 ]]; then
+        cp --preserve /etc/resolv.conf "/etc/resolv.conf.$(date +"%Y%m%d%H%M%S")"
+        cat <<EOT > /etc/resolv.conf
 nameserver 8.8.8.8
 nameserver 8.8.4.4
 EOT
+    fi
 }
 
 generate_gpg_key() {
