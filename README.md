@@ -34,10 +34,8 @@ Script et configurations pour renforcer la sécurité d'un serveur Debian 12 ou 
 git clone https://github.com/ohugonnot/security-debian.git
 cd security-debian
 
-# Personnaliser l'adresse e-mail avant de lancer le script
-grep -r "YOUR_EMAIL" .
-
-sudo bash security.sh
+# ADMIN_EMAIL est obligatoire : c'est l'adresse qui reçoit les alertes
+sudo ADMIN_EMAIL=vous@example.com bash security.sh
 ```
 
 ---
@@ -73,14 +71,13 @@ sudo bash security.sh
 
 ## Configuration
 
-Avant de lancer le script, remplacez le placeholder `YOUR_EMAIL` par votre adresse e-mail réelle dans les fichiers suivants :
-
-- `security.sh` — utilisé pour les alertes PSAD, mod_evasive, rkhunter et Postfix
-- `jail.local` — utilisé pour les alertes fail2ban
+Le script lit votre adresse e-mail dans la variable `ADMIN_EMAIL` et s'arrête tout de suite si elle manque ou n'est pas une adresse. Il n'y a plus de fichier à modifier à la main. L'adresse sert aux alertes PSAD, mod_evasive, rkhunter et fail2ban, et au mail de test Postfix.
 
 ```bash
-sed -i 's/YOUR_EMAIL/votre@email.com/g' security.sh jail.local
+sudo ADMIN_EMAIL=vous@example.com bash security.sh
 ```
+
+Passez la variable sur la ligne `sudo` comme ci-dessus : `sudo` ne transmet pas les variables exportées dans votre shell.
 
 Pour ne jamais bannir votre propre IP, passez-la à fail2ban (`ignoreip`) :
 
@@ -116,8 +113,8 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 | `/etc/ntpsec/ntp.conf`, `/etc/pam.d/common-password`, `/etc/psad/psad.conf` | modifiés, sauvegardes horodatées |
 | `/etc/login.defs` | `UMASK 027` (sans sauvegarde) |
 | `/etc/apache2/mods-enabled/evasive.conf` | **écrasé** ; `/etc/phpmyadmin/apache.conf` : alias `/bdd` ; `php.ini` : `expose_php`, `allow_url_fopen` |
-| `/etc/postfix/main.cf` | `inet_interfaces`, `smtpd_banner` ; le script **envoie un mail de test** à `YOUR_EMAIL` |
-| `/etc/fail2ban/` | `jail.local`, filtres `phpmyadmin`/`scan-mysql`, action `scan` et `banaction.sh`/`unbanaction.sh` copiés |
+| `/etc/postfix/main.cf` | `inet_interfaces`, `smtpd_banner` ; le script **envoie un mail de test** à `ADMIN_EMAIL` |
+| `/etc/fail2ban/` | `jail.local` (avec `ADMIN_EMAIL` dans `destemail`), filtres `phpmyadmin`/`scan-mysql`, action `scan` et `banaction.sh`/`unbanaction.sh` copiés |
 | iptables / UFW | règles ajoutées (non persistantes pour iptables) ; UFW activé avec `--force` |
 
 Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --full-generate-key`, `mysql_secure_installation`, l'installation de phpMyAdmin (dbconfig) et plusieurs `apt-get install` sans `-y` qui demandent confirmation.

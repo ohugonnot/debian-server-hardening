@@ -20,6 +20,15 @@ check_debian_version() {
     esac
 }
 
+check_admin_email() {
+    ### The address is pasted into sed expressions and config files: accept plain address characters only
+    if [[ ! "${ADMIN_EMAIL:-}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]]; then
+        echo "ERROR: ADMIN_EMAIL is missing or not an e-mail address. It receives the alerts:" >&2
+        echo "       sudo ADMIN_EMAIL=admin@example.com bash security.sh" >&2
+        exit 1
+    fi
+}
+
 harden_sudo() {
     ### Secure SUDO
     chmod 710 /etc/sudoers.d/
@@ -133,7 +142,7 @@ DOSSiteCount 100
 DOSPageInterval 1
 DOSSiteInterval 1
 DOSBlockingPeriod 10
-DOSEmailNotify YOUR_EMAIL
+DOSEmailNotify $ADMIN_EMAIL
 DOSLogDir "/var/log/apache2/"
 </IfModule>
 EOT
@@ -216,7 +225,7 @@ configure_psad() {
     # PSAD
     apt-get install -y psad rsyslog
     cp --preserve /etc/psad/psad.conf "/etc/psad/psad.conf.$(date +"%Y%m%d%H%M%S")"
-    sed -i 's/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             YOUR_EMAIL;/g' /etc/psad/psad.conf
+    sed -i "s/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             $ADMIN_EMAIL;/g" /etc/psad/psad.conf
     sed -i "s/HOSTNAME .*/HOSTNAME             $HOSTNAME;/g" /etc/psad/psad.conf
     sed -i "s/ENABLE_AUTO_IDS .*/ENABLE_AUTO_IDS             Y;/g" /etc/psad/psad.conf
     sed -i "s/ENABLE_AUTO_IDS_EMAILS .*/ENABLE_AUTO_IDS_EMAILS             Y;/g" /etc/psad/psad.conf
@@ -238,6 +247,7 @@ configure_fail2ban() {
     ### FAIL2BAN
     apt-get install -y fail2ban
     cp jail.local /etc/fail2ban/
+    sed -i "s/^destemail = .*/destemail = $ADMIN_EMAIL/" /etc/fail2ban/jail.local
     cp scan-mysql.conf /etc/fail2ban/filter.d/
     cp phpmyadmin.conf /etc/fail2ban/filter.d/
     cp scan.conf /etc/fail2ban/action.d/
@@ -274,7 +284,7 @@ configure_postfix() {
     sed -i "s/inet_interfaces.*/inet_interfaces = loopback-only/g" /etc/postfix/main.cf
     sed -i 's/smtpd_banner.*/smtpd_banner = $myhostname ESMTP/g' /etc/postfix/main.cf
     systemctl restart postfix
-    echo "This is the body of the email" | mail -s "This is the subject line" YOUR_EMAIL
+    echo "This is the body of the email" | mail -s "This is the subject line" "$ADMIN_EMAIL"
 }
 
 configure_login_policy() {
@@ -336,7 +346,7 @@ install_aide() {
 install_rkhunter() {
     ### Rkhunter anti rootkit
     apt-get install -y rkhunter
-    sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=YOUR_EMAIL/g" /etc/rkhunter.conf
+    sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=$ADMIN_EMAIL/g" /etc/rkhunter.conf
     service ssh restart
     rkhunter --propupdate
     rkhunter -c --sk --display-logfile
@@ -344,6 +354,7 @@ install_rkhunter() {
 
 main() {
     check_debian_version
+    check_admin_email
     harden_sudo
     generate_gpg_key
     harden_ssh
