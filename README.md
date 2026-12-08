@@ -35,7 +35,8 @@ git clone https://github.com/ohugonnot/security-debian.git
 cd security-debian
 
 # ADMIN_EMAIL est obligatoire : c'est l'adresse qui reçoit les alertes
-sudo ADMIN_EMAIL=vous@example.com bash security.sh
+# ADMIN_IP est votre IP, jamais bannie ; sudo efface SSH_CLIENT, d'où ce passage explicite
+sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 ```
 
 ---
@@ -74,18 +75,12 @@ sudo ADMIN_EMAIL=vous@example.com bash security.sh
 Le script lit votre adresse e-mail dans la variable `ADMIN_EMAIL` et s'arrête tout de suite si elle manque ou n'est pas une adresse. Il n'y a plus de fichier à modifier à la main. L'adresse sert aux alertes PSAD, mod_evasive, rkhunter et fail2ban, et au mail de test Postfix.
 
 ```bash
-sudo ADMIN_EMAIL=vous@example.com bash security.sh
+sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 ```
 
-Passez la variable sur la ligne `sudo` comme ci-dessus : `sudo` ne transmet pas les variables exportées dans votre shell.
+Passez les variables sur la ligne `sudo` comme ci-dessus : `sudo` ne transmet pas les variables exportées dans votre shell, et il efface `SSH_CLIENT`.
 
-Pour ne jamais bannir votre propre IP, passez-la à fail2ban (`ignoreip`) :
-
-```bash
-sudo ADMIN_IP="203.0.113.5 198.51.100.0/24" bash security.sh
-```
-
-Sans `ADMIN_IP`, le script utilise l'IP de la session SSH en cours si la variable `SSH_CLIENT` est transmise (souvent perdue avec `sudo`, d'où `ADMIN_IP`).
+`ADMIN_IP` est votre IP : elle n'est jamais bannie (fail2ban `ignoreip`). Pour plusieurs adresses ou réseaux, remplacez la valeur par une liste séparée par des espaces, par exemple `ADMIN_IP="203.0.113.5 198.51.100.0/24"`.
 
 ### `.htaccess` (optionnel)
 
