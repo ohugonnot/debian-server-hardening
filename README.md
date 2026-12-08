@@ -57,7 +57,7 @@ sudo bash security.sh
 - Active mod_evasive (anti-DDoS) et mod_security2 (WAF) pour Apache
 - Masque la version PHP (`expose_php = Off`, `allow_url_fopen = Off`)
 - Configure UFW (entrant refusé par défaut, sortant autorisé) et iptables (règles anti-scan, rate limiting SYN)
-- Installe et configure PSAD (détection de scans de ports, blocage automatique)
+- Installe et configure PSAD (détection de scans de ports, blocage automatique à partir du niveau de danger 3, soit 150 paquets, pendant 600000 secondes ; `ADMIN_IP` n'est jamais bloquée)
 - Installe et configure fail2ban avec des jails pour SSH, Apache, phpMyAdmin, Postfix… (jail `mysqld-auth` désactivé par défaut)
 - Installe Lynis (paquet Debian) et écrit son rapport dans `/var/log/lynis/` (rien n'est publié sur le web)
 - Configure Postfix en mode loopback-only
@@ -82,13 +82,19 @@ Avant de lancer le script, remplacez le placeholder `YOUR_EMAIL` par votre adres
 sed -i 's/YOUR_EMAIL/votre@email.com/g' security.sh jail.local
 ```
 
-Pour ne jamais bannir votre propre IP, passez-la à fail2ban (`ignoreip`) :
+PSAD et fail2ban bannissent tout seuls. Le script a donc besoin de votre IP (`ADMIN_IP`) pour ne jamais la bannir : il l'écrit dans `/etc/psad/auto_dl` (niveau de danger 0) et dans `ignoreip` de fail2ban. Plusieurs adresses ou réseaux sont possibles, séparés par des espaces :
 
 ```bash
 sudo ADMIN_IP="203.0.113.5 198.51.100.0/24" bash security.sh
 ```
 
-Sans `ADMIN_IP`, le script utilise l'IP de la session SSH en cours si la variable `SSH_CLIENT` est transmise (souvent perdue avec `sudo`, d'où `ADMIN_IP`).
+Sans `ADMIN_IP`, le script prend l'IP de la session SSH en cours (`SSH_CONNECTION`, sinon `SSH_CLIENT`). `sudo` efface ces variables : dans ce cas le script s'arrête avec un message d'erreur avant de modifier quoi que ce soit. Pour lui passer l'IP de votre session :
+
+```bash
+sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
+```
+
+Si votre IP change (connexion sans IP fixe), donnez le réseau de votre fournisseur ou gardez un accès console.
 
 ### `.htaccess` (optionnel)
 

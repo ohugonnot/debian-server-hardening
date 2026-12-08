@@ -20,6 +20,26 @@ check_debian_version() {
     esac
 }
 
+resolve_admin_ip() {
+    ### psad and fail2ban ban on their own: the admin address must be known before they start
+    local session="${SSH_CONNECTION:-${SSH_CLIENT:-}}"
+    ADMIN_IP="${ADMIN_IP:-${session%% *}}"
+    local ip valid=1
+    [[ -n "${ADMIN_IP// /}" ]] || valid=0
+    for ip in $ADMIN_IP; do
+        if [[ ! "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ && ! "$ip" =~ ^[0-9a-fA-F]*:[0-9a-fA-F:]+(/[0-9]{1,3})?$ ]]; then
+            valid=0
+        fi
+    done
+    if (( ! valid )); then
+        echo "ERROR: ADMIN_IP is missing or not a list of IPv4/IPv6 addresses (got '$ADMIN_IP')." >&2
+        echo "       It is never banned by psad nor fail2ban. sudo drops SSH_CLIENT, so pass it on the command line:" >&2
+        # shellcheck disable=SC2016
+        echo '       sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
+        exit 1
+    fi
+}
+
 harden_sudo() {
     ### Secure SUDO
     chmod 710 /etc/sudoers.d/
@@ -223,10 +243,19 @@ configure_psad() {
     sed -i "s/IPTABLES_BLOCK_METHOD .*/IPTABLES_BLOCK_METHOD             Y;/g" /etc/psad/psad.conf
     #sed -i "s/IMPORT_OLD_SCANS .*/IMPORT_OLD_SCANS             Y;/g" /etc/psad/psad.conf
     sed -i "s/EXPECT_TCP_OPTIONS .*/EXPECT_TCP_OPTIONS             Y;/g" /etc/psad/psad.conf
-    sed -i "s/AUTO_IDS_DANGER_LEVEL .*/AUTO_IDS_DANGER_LEVEL       1;/g" /etc/psad/psad.conf
+    ### Level 1 is 5 logged packets on 2 ports: two mistyped connection attempts with their SYN retries would be blocked for a week. Level 3 is 150 packets
+    sed -i "s/AUTO_IDS_DANGER_LEVEL .*/AUTO_IDS_DANGER_LEVEL       3;/g" /etc/psad/psad.conf
     sed -i "s/EMAIL_ALERT_DANGER_LEVEL .*/EMAIL_ALERT_DANGER_LEVEL       3;/g" /etc/psad/psad.conf
     sed -i "s/AUTO_BLOCK_TIMEOUT .*/AUTO_BLOCK_TIMEOUT       600000;/g" /etc/psad/psad.conf
     sed -i "s|IPT_SYSLOG_FILE .*|IPT_SYSLOG_FILE        /var/log/syslog;|g" /etc/psad/psad.conf
+
+    ### Danger level 0: psad never blocks these addresses
+    local ip
+    for ip in $ADMIN_IP; do
+        if ! awk -v ip="$ip" '$1 == ip { found = 1 } END { exit !found }' /etc/psad/auto_dl; then
+            echo "$ip    0;" >> /etc/psad/auto_dl
+        fi
+    done
 
     psad -R
     psad --sig-update
@@ -244,14 +273,8 @@ configure_fail2ban() {
     install -m 755 banaction.sh unbanaction.sh /etc/fail2ban/action.d/
 
     ### IPs jamais bannies : ADMIN_IP="1.2.3.4 5.6.7.8" bash security.sh ; par défaut l'IP de la session SSH en cours
-    local ssh_ip="${SSH_CLIENT:-}"
-    local admin_ip="${ADMIN_IP:-${ssh_ip%% *}}"
-    if [[ "$admin_ip" =~ ^[0-9a-fA-F:./\ ]+$ ]]; then
-        sed -i "s|^ignoreip = .*|& $admin_ip|" /etc/fail2ban/jail.local
-        echo "fail2ban ignoreip += $admin_ip"
-    elif [[ -n "$admin_ip" ]]; then
-        echo "WARN: ADMIN_IP ignored (not a valid IPv4/IPv6 address)" >&2
-    fi
+    sed -i "s|^ignoreip = .*|& $ADMIN_IP|" /etc/fail2ban/jail.local
+    echo "fail2ban ignoreip += $ADMIN_IP"
 
     ### Les jails postfix lisent /var/log/mail.log, créé plus tard par rsyslog/postfix : sans ce fichier le reload échoue
     [[ -e /var/log/mail.log ]] || install -m 640 -o root -g adm /dev/null /var/log/mail.log
@@ -344,6 +367,7 @@ install_rkhunter() {
 
 main() {
     check_debian_version
+    resolve_admin_ip
     harden_sudo
     generate_gpg_key
     harden_ssh
