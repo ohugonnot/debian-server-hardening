@@ -325,12 +325,17 @@ configure_monitoring() {
 
 install_aide() {
     ### AIDE for check integrity config file
-    apt-get install -y aide
-    aide.wrapper --init
+    apt-get install -y aide aide-common
+    aideinit -y -f
     ## pour tester l'integrité ensuite
-    aide.wrapper --check
-    ## pour accepter des changements
-    aide.wrapper --update
+    ### aide --check exits 1 to 7 when files differ from the database: a result, not a failure (14 and above are errors)
+    local check_status=0
+    aide --config /etc/aide/aide.conf --check || check_status=$?
+    if (( check_status > 7 )); then
+        echo "ERROR: aide --check failed (exit code $check_status)" >&2
+        exit 1
+    fi
+    ## pour accepter des changements : aideinit -y -f
 }
 
 install_rkhunter() {
