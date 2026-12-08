@@ -20,18 +20,41 @@ check_debian_version() {
     esac
 }
 
+is_ipv6_address() {
+    ### At most one "::", 1 to 4 hex digits per group, 8 groups in full or at most 7 around a "::"
+    local address=$1 before=$1 after="" part group groups_count=0 compressed=0
+    local -a groups
+    [[ "$address" =~ ^[0-9a-fA-F:]+$ && "$address" != *:::* ]] || return 1
+    if [[ "$address" == *::* ]]; then
+        compressed=1 before=${address%%::*} after=${address#*::}
+        [[ "$after" != *::* ]] || return 1
+    fi
+    for part in "$before" "$after"; do
+        [[ -n "$part" ]] || continue
+        # "read" drops a trailing empty group: catch ":ffff" and "1::2:" here
+        [[ "$part" != :* && "$part" != *: ]] || return 1
+        IFS=: read -ra groups <<< "$part"
+        for group in "${groups[@]}"; do
+            [[ "$group" =~ ^[0-9a-fA-F]{1,4}$ ]] || return 1
+        done
+        groups_count=$((groups_count + ${#groups[@]}))
+    done
+    (( compressed )) && (( groups_count <= 7 )) || (( ! compressed && groups_count == 8 ))
+}
+
 is_ip_or_network() {
     ### IPv4 or IPv6, with an optional /prefix; iptables, psad and fail2ban choke on 999.1.1.1 or /64 on IPv4
-    local entry=$1 address=${1%%/*} prefix=""
+    ### No leading zeros: iptables reads 010 as octal (010.001.002.003 becomes 8.1.2.3) and fails on 08
+    local entry=$1 address=${1%%/*} prefix="" number='(0|[1-9][0-9]{0,2})'
     if [[ "$entry" == */* ]]; then
         prefix=${entry#*/}
-        [[ "$prefix" =~ ^[0-9]{1,3}$ ]] || return 1
+        [[ "$prefix" =~ ^$number$ ]] || return 1
     fi
-    if [[ "$address" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
-        (( 10#${BASH_REMATCH[1]} <= 255 && 10#${BASH_REMATCH[2]} <= 255 && 10#${BASH_REMATCH[3]} <= 255 && 10#${BASH_REMATCH[4]} <= 255 )) || return 1
-        [[ -z "$prefix" ]] || (( 10#$prefix <= 32 ))
-    elif [[ "$address" =~ ^[0-9a-fA-F]*:[0-9a-fA-F:]+$ ]]; then
-        [[ -z "$prefix" ]] || (( 10#$prefix <= 128 ))
+    if [[ "$address" =~ ^$number\.$number\.$number\.$number$ ]]; then
+        (( BASH_REMATCH[1] <= 255 && BASH_REMATCH[2] <= 255 && BASH_REMATCH[3] <= 255 && BASH_REMATCH[4] <= 255 )) || return 1
+        [[ -z "$prefix" ]] || (( prefix <= 32 ))
+    elif is_ipv6_address "$address"; then
+        [[ -z "$prefix" ]] || (( prefix <= 128 ))
     else
         return 1
     fi
@@ -229,9 +252,18 @@ configure_firewall() {
     iptables_once -A INPUT -m recent --rcheck --seconds 86400 --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables_once -A INPUT -m recent --remove --name portscan --mask 255.255.255.255 --rsource
     ### Same exemption as psad and fail2ban. RETURN, not ACCEPT: the admin must not get these ports opened. iptables is IPv4 only
-    local admin_entry
+    ### On a rerun with a new ADMIN_IP the RETURN must go before the "--set" rule, where an append would never apply
+    local admin_entry set_rule_number
     for admin_entry in $ADMIN_IP; do
-        [[ "$admin_entry" == *:* ]] || iptables_once -A INPUT -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN
+        [[ "$admin_entry" == *:* ]] && continue
+        iptables -C INPUT -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN 2>/dev/null && continue
+        # "iptables -S" prints the policy line first, so its line numbers are rule numbers plus one
+        set_rule_number=$(iptables -S INPUT | grep -n -e 'recent --set --name portscan' | cut -d: -f1 | head -n1)
+        if [[ -n "$set_rule_number" ]]; then
+            iptables -I INPUT $((set_rule_number - 1)) -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN
+        else
+            iptables -A INPUT -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN
+        fi
     done
     iptables_once -A INPUT -p tcp -m multiport --dports 25,445,1433,3389 -m recent --set --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables_once -t raw -A PREROUTING -f -j DROP
