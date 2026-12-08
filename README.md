@@ -139,6 +139,17 @@ Interactivité à prévoir malgré `DEBIAN_FRONTEND=noninteractive` : `gpg --ful
 - **Non idempotent :** relancer le script duplique certaines lignes (fstab, `ntp.conf`, règles iptables).
 - **Autres :** `hidepid=2` masque les processus des autres utilisateurs ; certains outils de supervision peuvent en souffrir.
 
+## Tests
+
+`tests/config-tests.sh` vérifie les fichiers de configuration avec les vrais programmes : `sshd -T` (port, connexion par mot de passe coupée, root par clé seulement), `fail2ban-client -t`, et `fail2ban-regex` sur des lignes de log d'exemple pour les filtres `phpmyadmin` et `scan-mysql`. Le script installe des paquets et écrit dans `/etc` : il refuse de tourner hors d'un conteneur.
+
+```bash
+docker run --rm -v "$PWD":/repo:ro debian:12 bash /repo/tests/config-tests.sh
+docker run --rm -v "$PWD":/repo:ro debian:13 bash /repo/tests/config-tests.sh
+```
+
+La CI lance ce script sur Debian 12 et Debian 13 à chaque push. Il ne lance pas `security.sh`.
+
 ## Avertissement
 
 Ce script est fourni à titre éducatif. Adaptez-le à votre environnement avant de l'exécuter en production (interface réseau, ports, chemins, etc.).
