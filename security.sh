@@ -34,6 +34,36 @@ check_ssh_port() {
     esac
 }
 
+check_previous_ssh_ports() {
+    ### Read before anything changes: the ports the admin can still reach right now
+    local port sshd_pid live_ports sshd_ports socket_ports=""
+    ### What sshd listens on right now, which outlives a config edited since its start. Not
+    ### SSH_CONNECTION: sudo drops it. Loopback ports are no remote path and would go public
+    ### Main sshd only: a second sshd (SFTP-only on its own port) or a session's forward is not ours to keep.
+    ### MainPID 0 (stopped, or socket mode before a connection) matches nothing, and ssh.socket covers it
+    sshd_pid=$(systemctl show -p MainPID --value ssh.service)
+    live_ports=$(ss -Htlnp | awk -v pid="pid=$sshd_pid," 'index($0, pid) && $4 !~ /^(127\.|\[::1\])/ { sub(/.*:/, "", $4); print $4 }' | sort -u)
+    sshd_ports=$(sshd -T | awk '$1 == "port" { print $2 }')
+    ### A socket-activated sshd listens on the ports of ssh.socket, which sshd -T does not know
+    if systemctl is-active --quiet ssh.socket; then
+        socket_ports=$(systemctl show -p Listen --value ssh.socket | sed -n '/^\(127\.\|\[::1\]\)/d; s/.*:\([0-9]\+\) (Stream)$/\1/p')
+    fi
+    for port in $sshd_ports $socket_ports $live_ports; do
+        if [[ "$port" == "$SSH_PORT" || " ${PREVIOUS_SSH_PORTS[*]} " == *" $port "* ]]; then
+            continue
+        fi
+        ### Refused rather than left out of the trap: a run that changes nothing cannot lock anyone out
+        case "$port" in
+            25|445|1433|3389)
+                echo "ERROR: sshd answers on port $port, one of the port scan traps of the firewall (25, 445, 1433, 3389): this session would be cut and its IP banned for a day" >&2
+                echo "       Move SSH to another port first, log in again on it, then run this script. Nothing was changed." >&2
+                exit 1
+                ;;
+        esac
+        PREVIOUS_SSH_PORTS+=("$port")
+    done
+}
+
 check_debian_version() {
     ### Refuse to run on an untested release; /etc/apt/sources.list is left untouched
     local codename
@@ -193,16 +223,6 @@ harden_ssh() {
         exit 1
     fi
 
-    ### Read before the drop-in is installed: the ports the admin can still reach right now
-    local port session_port previous_sshd_ports
-    session_port=$(awk '{ print $4 }' <<< "${SSH_CONNECTION:-}")
-    previous_sshd_ports=$(sshd -T | awk '$1 == "port" { print $2 }')
-    for port in $previous_sshd_ports $session_port; do
-        if [[ "$port" != "$SSH_PORT" ]]; then
-            PREVIOUS_SSH_PORTS+=("$port")
-        fi
-    done
-
     mkdir -p /etc/ssh/sshd_config.d
     local backup
     backup="$dropin.bak.$(date +"%Y%m%d%H%M%S")"
@@ -216,9 +236,9 @@ harden_ssh() {
         exit 1
     fi
     ### sshd keeps its previous ports: a firewall that only allows them (ufw already active, hosting provider) cannot lock the admin out
-    local kept_ports
+    local port kept_ports
     kept_ports=$(sshd -T | awk '$1 == "port" { print $2 }')
-    for port in $previous_sshd_ports; do
+    for port in "${PREVIOUS_SSH_PORTS[@]}"; do
         ### Port lines add up across files: a second one for the same port makes sshd fail to bind it twice
         if ! grep -qx "$port" <<< "$kept_ports"; then
             sed -i "/^Port $SSH_PORT\$/a Port $port" "$dropin"
@@ -241,8 +261,15 @@ harden_ssh() {
         ### reload (pas restart) : le démon reste vivant même si quelque chose cloche
         systemctl reload ssh || true
     fi
-    if ! wait_for_sshd_on "$SSH_PORT"; then
-        echo "ERROR: sshd is not listening on port $SSH_PORT: previous SSH configuration restored, firewall left untouched" >&2
+    local unbound_port=""
+    for port in "$SSH_PORT" "${PREVIOUS_SSH_PORTS[@]}"; do
+        if ! wait_for_sshd_on "$port"; then
+            unbound_port=$port
+            break
+        fi
+    done
+    if [[ -n "$unbound_port" ]]; then
+        echo "ERROR: sshd is not listening on port $unbound_port: previous SSH configuration restored, firewall left untouched" >&2
         restore_ssh_dropin "$dropin" "$backup"
         if [[ "$socket_activated" == true ]]; then
             systemctl stop ssh.service || true
@@ -468,7 +495,9 @@ configure_fail2ban() {
     ### FAIL2BAN
     apt_get install -y fail2ban
     cp jail.local /etc/fail2ban/
-    sed -i "/^\[sshd\]/,/^$/ s/^port .*/port    = $SSH_PORT/" /etc/fail2ban/jail.local
+    local jail_ports
+    jail_ports=$(printf ',%s' "$SSH_PORT" "${PREVIOUS_SSH_PORTS[@]}")
+    sed -i "/^\[sshd\]/,/^$/ s/^port .*/port    = ${jail_ports#,}/" /etc/fail2ban/jail.local
     sed -i "s/^destemail = .*/destemail = $ADMIN_EMAIL/" /etc/fail2ban/jail.local
     cp scan-mysql.conf /etc/fail2ban/filter.d/
     cp phpmyadmin.conf /etc/fail2ban/filter.d/
@@ -602,6 +631,7 @@ main() {
     check_admin_email
     resolve_admin_ip
     check_ssh_port
+    check_previous_ssh_ports
     harden_sudo
     generate_gpg_key
     harden_ssh
