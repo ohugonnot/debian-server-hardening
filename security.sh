@@ -368,7 +368,8 @@ configure_firewall() {
         [[ "$admin_entry" == *:* ]] && continue
         iptables -C INPUT -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN 2>/dev/null && continue
         # "iptables -S" prints the policy line first, so its line numbers are rule numbers plus one
-        set_rule_number=$(iptables -S INPUT | grep -n -e 'recent --set --name portscan' | cut -d: -f1 | head -n1)
+        ### awk, not grep: under pipefail a grep with no match (first run) would end the script
+        set_rule_number=$(iptables -S INPUT | awk '/recent --set --name portscan/ && !n { n = NR } END { print n }')
         if [[ -n "$set_rule_number" ]]; then
             iptables -I INPUT $((set_rule_number - 1)) -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN
         else
