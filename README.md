@@ -34,10 +34,9 @@ Script et configurations pour renforcer la sécurité d'un serveur Debian 12 ou 
 git clone https://github.com/ohugonnot/debian-server-hardening.git
 cd debian-server-hardening
 
-# Personnaliser l'adresse e-mail avant de lancer le script
-grep -r "YOUR_EMAIL" .
-
-sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
+# ADMIN_EMAIL est obligatoire : c'est l'adresse qui reçoit les alertes
+# ADMIN_IP est votre IP, jamais bannie ; sudo efface SSH_CLIENT, d'où ce passage explicite
+sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 ```
 
 `sudo` efface `SSH_CLIENT` : on lit donc votre IP avant `sudo` et on la passe en `ADMIN_IP`, sinon le script s'arrête sans rien modifier (voir [Configuration](#configuration)).
@@ -75,20 +74,15 @@ sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 
 ## Configuration
 
-Avant de lancer le script, remplacez le placeholder `YOUR_EMAIL` par votre adresse e-mail réelle dans les fichiers suivants :
-
-- `security.sh` — utilisé pour les alertes PSAD, mod_evasive, rkhunter et Postfix
-- `jail.local` — utilisé pour les alertes fail2ban
+Le script lit votre adresse e-mail dans la variable `ADMIN_EMAIL` et s'arrête tout de suite si elle manque ou n'est pas une adresse. Il n'y a plus de fichier à modifier à la main. L'adresse sert aux alertes PSAD, mod_evasive et rkhunter, et au mail de test Postfix. Elle est aussi écrite dans `destemail` de fail2ban, mais aucun jail n'envoie de mail par défaut.
 
 ```bash
-sed -i 's/YOUR_EMAIL/votre@email.com/g' security.sh jail.local
+sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 ```
 
-PSAD et fail2ban bannissent tout seuls. Le script a donc besoin de votre IP (`ADMIN_IP`) pour ne jamais la bannir : il l'écrit dans `/etc/psad/auto_dl` (niveau de danger 0) et dans `ignoreip` de fail2ban. La commande à utiliser est :
+Passez les variables sur la ligne `sudo` comme ci-dessus : `sudo` ne transmet pas les variables exportées dans votre shell, et il efface `SSH_CLIENT`.
 
-```bash
-sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
-```
+PSAD et fail2ban bannissent tout seuls. Le script a donc besoin de votre IP (`ADMIN_IP`) pour ne jamais la bannir : il l'écrit dans `/etc/psad/auto_dl` (niveau de danger 0) et dans `ignoreip` de fail2ban, avec la commande ci-dessus.
 
 `sudo` efface `SSH_CONNECTION` et `SSH_CLIENT` : sans `ADMIN_IP` passé sur la ligne de commande, le script s'arrête avec un message d'erreur avant de modifier quoi que ce soit. Pour exempter plusieurs adresses ou réseaux, remplacez la valeur par une liste séparée par des espaces, par exemple `ADMIN_IP="203.0.113.5 198.51.100.0/24"`. Une valeur invalide (octet supérieur à 255, préfixe `/33` ou plus en IPv4, `/129` ou plus en IPv6, caractère inattendu) est refusée avant toute modification.
 
@@ -99,7 +93,7 @@ Si votre IP change (connexion sans IP fixe), donnez le réseau de votre fourniss
 Le port SSH se choisit avec `SSH_PORT` (666 par défaut). Il est repris dans le drop-in sshd, dans UFW, dans la règle iptables anti-flood et dans le jail `sshd` de fail2ban :
 
 ```bash
-sudo ADMIN_IP="${SSH_CLIENT%% *}" SSH_PORT=2222 bash security.sh
+sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" SSH_PORT=2222 bash security.sh
 ```
 
 `SSH_PORT` s'écrit sans zéro en tête (`666`, pas `0666`). Les ports 25, 445, 1433 et 3389 sont refusés : le pare-feu du script s'en sert de pièges à scanners et bannit pendant 24 heures toute machine qui les contacte.
@@ -107,7 +101,7 @@ sudo ADMIN_IP="${SSH_CLIENT%% *}" SSH_PORT=2222 bash security.sh
 Le script ne touche plus à `/etc/resolv.conf`. Pour passer quand même aux DNS Google (8.8.8.8 et 8.8.4.4) :
 
 ```bash
-sudo ADMIN_IP="${SSH_CLIENT%% *}" SET_DNS=1 bash security.sh
+sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" SET_DNS=1 bash security.sh
 ```
 
 ### `.htaccess` (optionnel)
@@ -139,14 +133,14 @@ Le fichier `.htaccess` est un exemple à copier à la racine d'un site Apache 2.
 | `/etc/ntpsec/ntp.conf`, `/etc/pam.d/common-password`, `/etc/psad/psad.conf` | modifiés, sauvegardes horodatées |
 | `/etc/login.defs` | `UMASK 027` (sans sauvegarde) |
 | `/etc/apache2/mods-enabled/evasive.conf` | **écrasé** ; `/etc/phpmyadmin/apache.conf` : alias `/bdd` ; `php.ini` : `expose_php`, `allow_url_fopen` |
-| `/etc/postfix/main.cf` | `inet_interfaces`, `smtpd_banner` ; le script **envoie un mail de test** à `YOUR_EMAIL` |
-| `/etc/fail2ban/` | `jail.local`, filtres `phpmyadmin`/`scan-mysql`, action `scan` et `banaction.sh`/`unbanaction.sh` copiés |
+| `/etc/postfix/main.cf` | `inet_interfaces`, `smtpd_banner` ; le script **envoie un mail de test** à `ADMIN_EMAIL` |
+| `/etc/fail2ban/` | `jail.local` (avec `ADMIN_EMAIL` dans `destemail`), filtres `phpmyadmin`/`scan-mysql`, action `scan` et `banaction.sh`/`unbanaction.sh` copiés |
 | iptables / UFW | règles ajoutées (non persistantes pour iptables) ; UFW activé avec `--force` |
 
 Deux étapes posent encore des questions au clavier : `gpg --full-generate-key` et `mariadb-secure-installation`. Pour lancer le script sans personne devant l'écran, sautez-les :
 
 ```bash
-sudo ADMIN_IP="${SSH_CLIENT%% *}" SKIP_GPG=1 SKIP_MYSQL_SECURE=1 bash security.sh
+sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" SKIP_GPG=1 SKIP_MYSQL_SECURE=1 bash security.sh
 ```
 
 | Variable | Effet |

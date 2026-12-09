@@ -44,6 +44,17 @@ check_debian_version() {
     esac
 }
 
+check_admin_email() {
+    ### The address is pasted into sed expressions and config files: plain address characters only.
+    ### No leading "-": mail(1) would read it as an option and stop the run halfway
+    if [[ ! "${ADMIN_EMAIL:-}" =~ ^[A-Za-z0-9._%+][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+        echo "ERREUR : ADMIN_EMAIL est absente ou n'est pas une adresse e-mail (reçu : '${ADMIN_EMAIL:-}'). Elle reçoit les alertes :" >&2
+        # shellcheck disable=SC2016
+        echo '         sudo ADMIN_EMAIL=admin@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
+        exit 1
+    fi
+}
+
 is_ipv6_address() {
     ### At most one "::", 1 to 4 hex digits per group, 8 groups in full or at most 7 around a "::"
     local address=$1 before=$1 after="" part group groups_count=0 compressed=0
@@ -99,7 +110,7 @@ resolve_admin_ip() {
         echo "ERREUR : ADMIN_IP est absente ou n'est pas une liste d'adresses IPv4/IPv6 valides, séparées par des espaces (reçu : '$ADMIN_IP')." >&2
         echo "         Cette adresse n'est jamais bannie par psad ni fail2ban. sudo efface SSH_CLIENT : passez-la sur la ligne de commande :" >&2
         # shellcheck disable=SC2016
-        echo '         sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
+        echo '         sudo ADMIN_EMAIL=admin@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
         exit 1
     fi
 }
@@ -310,7 +321,7 @@ DOSSiteCount 100
 DOSPageInterval 1
 DOSSiteInterval 1
 DOSBlockingPeriod 10
-DOSEmailNotify YOUR_EMAIL
+DOSEmailNotify $ADMIN_EMAIL
 DOSLogDir "/var/log/apache2/"
 </IfModule>
 EOT
@@ -426,7 +437,7 @@ configure_psad() {
     ### wget: psad --sig-update shells out to it and the minimal images lack it
     apt_get install -y psad rsyslog wget
     cp --preserve /etc/psad/psad.conf "/etc/psad/psad.conf.$(date +"%Y%m%d%H%M%S")"
-    sed -i 's/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             YOUR_EMAIL;/g' /etc/psad/psad.conf
+    sed -i "s/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             $ADMIN_EMAIL;/g" /etc/psad/psad.conf
     sed -i "s/HOSTNAME .*/HOSTNAME             $HOSTNAME;/g" /etc/psad/psad.conf
     sed -i "s/ENABLE_AUTO_IDS .*/ENABLE_AUTO_IDS             Y;/g" /etc/psad/psad.conf
     sed -i "s/ENABLE_AUTO_IDS_EMAILS .*/ENABLE_AUTO_IDS_EMAILS             Y;/g" /etc/psad/psad.conf
@@ -458,6 +469,7 @@ configure_fail2ban() {
     apt_get install -y fail2ban
     cp jail.local /etc/fail2ban/
     sed -i "/^\[sshd\]/,/^$/ s/^port .*/port    = $SSH_PORT/" /etc/fail2ban/jail.local
+    sed -i "s/^destemail = .*/destemail = $ADMIN_EMAIL/" /etc/fail2ban/jail.local
     cp scan-mysql.conf /etc/fail2ban/filter.d/
     cp phpmyadmin.conf /etc/fail2ban/filter.d/
     cp scan.conf /etc/fail2ban/action.d/
@@ -488,7 +500,7 @@ configure_postfix() {
     sed -i "s/inet_interfaces.*/inet_interfaces = loopback-only/g" /etc/postfix/main.cf
     sed -i 's/smtpd_banner.*/smtpd_banner = $myhostname ESMTP/g' /etc/postfix/main.cf
     systemctl restart postfix
-    echo "This is the body of the email" | mail -s "This is the subject line" YOUR_EMAIL
+    echo "This is the body of the email" | mail -s "This is the subject line" "$ADMIN_EMAIL"
 }
 
 configure_login_policy() {
@@ -560,7 +572,7 @@ install_aide() {
 install_rkhunter() {
     ### Rkhunter anti rootkit
     apt_get install -y rkhunter
-    sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=YOUR_EMAIL/g" /etc/rkhunter.conf
+    sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=$ADMIN_EMAIL/g" /etc/rkhunter.conf
     service ssh restart
     rkhunter --propupdate
     local rkhunter_rc=0 rkhunter_log=/var/log/rkhunter.log run_start log_is_fresh=0
@@ -587,6 +599,7 @@ remind_previous_ssh_ports() {
 
 main() {
     check_debian_version
+    check_admin_email
     resolve_admin_ip
     check_ssh_port
     harden_sudo

@@ -4,7 +4,8 @@ before = paths-debian.conf
 [DEFAULT]
 # Add your admin IP(s), space separated, or they can get banned (security.sh appends ADMIN_IP / the current SSH client IP)
 ignoreip = 127.0.0.1/8 ::1
-destemail = YOUR_EMAIL
+# security.sh writes ADMIN_EMAIL here when it installs this file
+destemail = root@localhost
 sender = root@localhost
 
 [phpmyadmin]
