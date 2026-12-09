@@ -36,14 +36,16 @@ check_ssh_port() {
 
 check_previous_ssh_ports() {
     ### Read before anything changes: the ports the admin can still reach right now
-    local port session_port sshd_ports socket_ports=""
-    session_port=$(awk '{ print $4 }' <<< "${SSH_CONNECTION:-}")
+    local port live_ports sshd_ports socket_ports=""
+    ### What sshd listens on right now, which outlives a config edited since its start. Not
+    ### SSH_CONNECTION: sudo drops it. Loopback ports are no remote path and would go public
+    live_ports=$(ss -Htlnp | awk '/"sshd/ && $4 !~ /^(127\.|\[::1\])/ { sub(/.*:/, "", $4); print $4 }' | sort -u)
     sshd_ports=$(sshd -T | awk '$1 == "port" { print $2 }')
     ### A socket-activated sshd listens on the ports of ssh.socket, which sshd -T does not know
     if systemctl is-active --quiet ssh.socket; then
-        socket_ports=$(systemctl show -p Listen --value ssh.socket | sed -n 's/.*:\([0-9]\+\) (Stream)$/\1/p')
+        socket_ports=$(systemctl show -p Listen --value ssh.socket | sed -n '/^\(127\.\|\[::1\]\)/d; s/.*:\([0-9]\+\) (Stream)$/\1/p')
     fi
-    for port in $sshd_ports $socket_ports $session_port; do
+    for port in $sshd_ports $socket_ports $live_ports; do
         if [[ "$port" == "$SSH_PORT" || " ${PREVIOUS_SSH_PORTS[*]} " == *" $port "* ]]; then
             continue
         fi
