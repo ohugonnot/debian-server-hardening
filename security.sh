@@ -423,7 +423,8 @@ configure_firewall() {
 
 configure_psad() {
     # PSAD
-    apt_get install -y psad rsyslog
+    ### wget: psad --sig-update shells out to it and the minimal images lack it
+    apt_get install -y psad rsyslog wget
     cp --preserve /etc/psad/psad.conf "/etc/psad/psad.conf.$(date +"%Y%m%d%H%M%S")"
     sed -i 's/EMAIL_ADDRESSES .*/EMAIL_ADDRESSES             YOUR_EMAIL;/g' /etc/psad/psad.conf
     sed -i "s/HOSTNAME .*/HOSTNAME             $HOSTNAME;/g" /etc/psad/psad.conf
@@ -446,10 +447,10 @@ configure_psad() {
         fi
     done
 
-    psad -R
-    psad --sig-update
-    psad -H
-    service psad start
+    ### A download failure (rc 2) keeps the packaged signatures and must not stop the run
+    psad --sig-update || echo "WARN: psad --sig-update failed (rc $?), keeping the packaged signatures" >&2
+    ### Not "psad -R": it starts daemons outside systemd, which then make "service psad start" fail and set -e abort
+    systemctl restart psad
 }
 
 configure_fail2ban() {
@@ -562,7 +563,18 @@ install_rkhunter() {
     sed -i "s/#\?MAIL-ON-WARNING.*/MAIL-ON-WARNING=YOUR_EMAIL/g" /etc/rkhunter.conf
     service ssh restart
     rkhunter --propupdate
-    rkhunter -c --sk --display-logfile
+    local rkhunter_rc=0 rkhunter_log=/var/log/rkhunter.log run_start log_is_fresh=0
+    run_start=$(mktemp)
+    rkhunter -c --sk --display-logfile || rkhunter_rc=$?
+    [[ "$rkhunter_log" -nt "$run_start" ]] && log_is_fresh=1
+    rm -f "$run_start"
+    ### Exit code 1 also covers config errors and bad flags: it is a scan result only if this run's log has warnings and no error
+    if (( rkhunter_rc == 1 && log_is_fresh )) \
+        && grep -Eq '^\[[0-9:]+\] +Warning:' "$rkhunter_log" && ! grep -Eq '^\[[0-9:]+\] +(Error|Invalid)' "$rkhunter_log"; then
+        echo "WARN: rkhunter reported warnings, see $rkhunter_log" >&2
+    elif (( rkhunter_rc != 0 )); then
+        return "$rkhunter_rc"
+    fi
 }
 
 remind_previous_ssh_ports() {
