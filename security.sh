@@ -45,10 +45,12 @@ check_debian_version() {
 }
 
 check_admin_email() {
-    ### The address is pasted into sed expressions and config files: accept plain address characters only
-    if [[ ! "${ADMIN_EMAIL:-}" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$ ]]; then
-        echo "ERROR: ADMIN_EMAIL is missing or not an e-mail address. It receives the alerts:" >&2
-        echo '       sudo ADMIN_EMAIL=admin@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
+    ### The address is pasted into sed expressions and config files: plain address characters only.
+    ### No leading "-": mail(1) would read it as an option and stop the run halfway
+    if [[ ! "${ADMIN_EMAIL:-}" =~ ^[A-Za-z0-9._%+][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; then
+        echo "ERREUR : ADMIN_EMAIL est absente ou n'est pas une adresse e-mail (reçu : '${ADMIN_EMAIL:-}'). Elle reçoit les alertes :" >&2
+        # shellcheck disable=SC2016
+        echo '         sudo ADMIN_EMAIL=admin@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
         exit 1
     fi
 }

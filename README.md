@@ -74,7 +74,7 @@ sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
 
 ## Configuration
 
-Le script lit votre adresse e-mail dans la variable `ADMIN_EMAIL` et s'arrête tout de suite si elle manque ou n'est pas une adresse. Il n'y a plus de fichier à modifier à la main. L'adresse sert aux alertes PSAD, mod_evasive, rkhunter et fail2ban, et au mail de test Postfix.
+Le script lit votre adresse e-mail dans la variable `ADMIN_EMAIL` et s'arrête tout de suite si elle manque ou n'est pas une adresse. Il n'y a plus de fichier à modifier à la main. L'adresse sert aux alertes PSAD, mod_evasive et rkhunter, et au mail de test Postfix. Elle est aussi écrite dans `destemail` de fail2ban, mais aucun jail n'envoie de mail par défaut.
 
 ```bash
 sudo ADMIN_EMAIL=vous@example.com ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh
