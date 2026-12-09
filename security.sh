@@ -44,6 +44,66 @@ check_debian_version() {
     esac
 }
 
+is_ipv6_address() {
+    ### At most one "::", 1 to 4 hex digits per group, 8 groups in full or at most 7 around a "::"
+    local address=$1 before=$1 after="" part group groups_count=0 compressed=0
+    local -a groups
+    [[ "$address" =~ ^[0-9a-fA-F:]+$ && "$address" != *:::* ]] || return 1
+    if [[ "$address" == *::* ]]; then
+        compressed=1 before=${address%%::*} after=${address#*::}
+        [[ "$after" != *::* ]] || return 1
+    fi
+    for part in "$before" "$after"; do
+        [[ -n "$part" ]] || continue
+        # "read" drops a trailing empty group: catch ":ffff" and "1::2:" here
+        [[ "$part" != :* && "$part" != *: ]] || return 1
+        IFS=: read -ra groups <<< "$part"
+        for group in "${groups[@]}"; do
+            [[ "$group" =~ ^[0-9a-fA-F]{1,4}$ ]] || return 1
+        done
+        groups_count=$((groups_count + ${#groups[@]}))
+    done
+    (( compressed )) && (( groups_count <= 7 )) || (( ! compressed && groups_count == 8 ))
+}
+
+is_ip_or_network() {
+    ### IPv4 or IPv6, with an optional /prefix; iptables, psad and fail2ban choke on 999.1.1.1 or /64 on IPv4
+    ### No leading zeros: iptables reads 010 as octal (010.001.002.003 becomes 8.1.2.3) and fails on 08
+    local entry=$1 address=${1%%/*} prefix="" number='(0|[1-9][0-9]{0,2})'
+    if [[ "$entry" == */* ]]; then
+        prefix=${entry#*/}
+        [[ "$prefix" =~ ^$number$ ]] || return 1
+    fi
+    if [[ "$address" =~ ^$number\.$number\.$number\.$number$ ]]; then
+        (( BASH_REMATCH[1] <= 255 && BASH_REMATCH[2] <= 255 && BASH_REMATCH[3] <= 255 && BASH_REMATCH[4] <= 255 )) || return 1
+        [[ -z "$prefix" ]] || (( prefix <= 32 ))
+    elif is_ipv6_address "$address"; then
+        [[ -z "$prefix" ]] || (( prefix <= 128 ))
+    else
+        return 1
+    fi
+}
+
+resolve_admin_ip() {
+    ### psad and fail2ban ban on their own: the admin address must be known before they start
+    local session="${SSH_CONNECTION:-${SSH_CLIENT:-}}"
+    ADMIN_IP="${ADMIN_IP:-${session%% *}}"
+    local ip valid=1
+    [[ -n "${ADMIN_IP// /}" && "$ADMIN_IP" =~ ^[0-9a-fA-F:./\ ]+$ ]] || valid=0
+    if (( valid )); then
+        for ip in $ADMIN_IP; do
+            is_ip_or_network "$ip" || valid=0
+        done
+    fi
+    if (( ! valid )); then
+        echo "ERREUR : ADMIN_IP est absente ou n'est pas une liste d'adresses IPv4/IPv6 valides, séparées par des espaces (reçu : '$ADMIN_IP')." >&2
+        echo "         Cette adresse n'est jamais bannie par psad ni fail2ban. sudo efface SSH_CLIENT : passez-la sur la ligne de commande :" >&2
+        # shellcheck disable=SC2016
+        echo '         sudo ADMIN_IP="${SSH_CLIENT%% *}" bash security.sh' >&2
+        exit 1
+    fi
+}
+
 harden_sudo() {
     ### A fresh image has no package index yet, and not always sudo
     apt-get update
@@ -301,6 +361,21 @@ configure_firewall() {
     iptables_once -t raw -A PREROUTING -p tcp -m tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,ACK,URG -j DROP
     iptables_once -A INPUT -m recent --rcheck --seconds 86400 --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables_once -A INPUT -m recent --remove --name portscan --mask 255.255.255.255 --rsource
+    ### Same exemption as psad and fail2ban. RETURN, not ACCEPT: the admin must not get these ports opened. iptables is IPv4 only
+    ### On a rerun with a new ADMIN_IP the RETURN must go before the "--set" rule, where an append would never apply
+    local admin_entry set_rule_number
+    for admin_entry in $ADMIN_IP; do
+        [[ "$admin_entry" == *:* ]] && continue
+        iptables -C INPUT -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN 2>/dev/null && continue
+        # "iptables -S" prints the policy line first, so its line numbers are rule numbers plus one
+        ### awk, not grep: under pipefail a grep with no match (first run) would end the script
+        set_rule_number=$(iptables -S INPUT | awk '/recent --set --name portscan/ && !n { n = NR } END { print n }')
+        if [[ -n "$set_rule_number" ]]; then
+            iptables -I INPUT $((set_rule_number - 1)) -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN
+        else
+            iptables -A INPUT -s "$admin_entry" -p tcp -m multiport --dports 25,445,1433,3389 -j RETURN
+        fi
+    done
     iptables_once -A INPUT -p tcp -m multiport --dports 25,445,1433,3389 -m recent --set --name portscan --mask 255.255.255.255 --rsource -j DROP
     iptables_once -t raw -A PREROUTING -f -j DROP
     ### The kernel caps the hash table at 1048576 buckets: a larger value is stored capped and never matches "iptables -C"
@@ -358,10 +433,19 @@ configure_psad() {
     sed -i "s/IPTABLES_BLOCK_METHOD .*/IPTABLES_BLOCK_METHOD             Y;/g" /etc/psad/psad.conf
     #sed -i "s/IMPORT_OLD_SCANS .*/IMPORT_OLD_SCANS             Y;/g" /etc/psad/psad.conf
     sed -i "s/EXPECT_TCP_OPTIONS .*/EXPECT_TCP_OPTIONS             Y;/g" /etc/psad/psad.conf
-    sed -i "s/AUTO_IDS_DANGER_LEVEL .*/AUTO_IDS_DANGER_LEVEL       1;/g" /etc/psad/psad.conf
+    ### Level 1 is 5 logged packets on 2 ports: two mistyped connection attempts with their SYN retries would be blocked for a week. Level 3 is 150 packets
+    sed -i "s/AUTO_IDS_DANGER_LEVEL .*/AUTO_IDS_DANGER_LEVEL       3;/g" /etc/psad/psad.conf
     sed -i "s/EMAIL_ALERT_DANGER_LEVEL .*/EMAIL_ALERT_DANGER_LEVEL       3;/g" /etc/psad/psad.conf
     sed -i "s/AUTO_BLOCK_TIMEOUT .*/AUTO_BLOCK_TIMEOUT       600000;/g" /etc/psad/psad.conf
     sed -i "s|IPT_SYSLOG_FILE .*|IPT_SYSLOG_FILE        /var/log/syslog;|g" /etc/psad/psad.conf
+
+    ### Danger level 0: psad never blocks these addresses
+    local ip
+    for ip in $ADMIN_IP; do
+        if ! awk -v ip="$ip" '$1 == ip { found = 1 } END { exit !found }' /etc/psad/auto_dl; then
+            echo "$ip    0;" >> /etc/psad/auto_dl
+        fi
+    done
 
     ### A download failure (rc 2) keeps the packaged signatures and must not stop the run
     psad --sig-update || echo "WARN: psad --sig-update failed (rc $?), keeping the packaged signatures" >&2
@@ -380,14 +464,8 @@ configure_fail2ban() {
     install -m 755 banaction.sh unbanaction.sh /etc/fail2ban/action.d/
 
     ### IPs jamais bannies : ADMIN_IP="1.2.3.4 5.6.7.8" bash security.sh ; par défaut l'IP de la session SSH en cours
-    local ssh_ip="${SSH_CLIENT:-}"
-    local admin_ip="${ADMIN_IP:-${ssh_ip%% *}}"
-    if [[ "$admin_ip" =~ ^[0-9a-fA-F:./\ ]+$ ]]; then
-        sed -i "s|^ignoreip = .*|& $admin_ip|" /etc/fail2ban/jail.local
-        echo "fail2ban ignoreip += $admin_ip"
-    elif [[ -n "$admin_ip" ]]; then
-        echo "WARN: ADMIN_IP ignored (not a valid IPv4/IPv6 address)" >&2
-    fi
+    sed -i "s|^ignoreip = .*|& $ADMIN_IP|" /etc/fail2ban/jail.local
+    echo "fail2ban ignoreip += $ADMIN_IP"
 
     ### Les jails postfix lisent /var/log/mail.log, créé plus tard par rsyslog/postfix : sans ce fichier le reload échoue
     [[ -e /var/log/mail.log ]] || install -m 640 -o root -g adm /dev/null /var/log/mail.log
@@ -509,6 +587,7 @@ remind_previous_ssh_ports() {
 
 main() {
     check_debian_version
+    resolve_admin_ip
     check_ssh_port
     harden_sudo
     generate_gpg_key
