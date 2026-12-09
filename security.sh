@@ -36,10 +36,13 @@ check_ssh_port() {
 
 check_previous_ssh_ports() {
     ### Read before anything changes: the ports the admin can still reach right now
-    local port live_ports sshd_ports socket_ports=""
+    local port sshd_pid live_ports sshd_ports socket_ports=""
     ### What sshd listens on right now, which outlives a config edited since its start. Not
     ### SSH_CONNECTION: sudo drops it. Loopback ports are no remote path and would go public
-    live_ports=$(ss -Htlnp | awk '/"sshd/ && $4 !~ /^(127\.|\[::1\])/ { sub(/.*:/, "", $4); print $4 }' | sort -u)
+    ### Main sshd only: a second sshd (SFTP-only on its own port) or a session's forward is not ours to keep.
+    ### MainPID 0 (stopped, or socket mode before a connection) matches nothing, and ssh.socket covers it
+    sshd_pid=$(systemctl show -p MainPID --value ssh.service)
+    live_ports=$(ss -Htlnp | awk -v pid="pid=$sshd_pid," 'index($0, pid) && $4 !~ /^(127\.|\[::1\])/ { sub(/.*:/, "", $4); print $4 }' | sort -u)
     sshd_ports=$(sshd -T | awk '$1 == "port" { print $2 }')
     ### A socket-activated sshd listens on the ports of ssh.socket, which sshd -T does not know
     if systemctl is-active --quiet ssh.socket; then
